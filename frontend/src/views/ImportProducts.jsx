@@ -22,13 +22,13 @@ const ACTIONS = {
 const MAX_ROWS = 300;
 
 /** Carga masiva: primero revisa el Excel y muestra qué va a pasar; solo guarda al confirmar. */
-export default function ImportProducts({ onClose, onDone }) {
+export default function ImportProducts({ onClose, onDone, onOrganize }) {
   const { categories, toast, fail } = useApp();
   const [file, setFile] = useState(null);
   const [cat, setCat] = useState('');
   const [min, setMin] = useState(5);
   const [mode, setMode] = useState('omitir');
-  const [newCats, setNewCats] = useState(true);
+  const [newCats, setNewCats] = useState(false);
   const [review, setReview] = useState(null);
   const [only, setOnly] = useState('');
   const [busy, setBusy] = useState(false);
@@ -77,11 +77,11 @@ export default function ImportProducts({ onClose, onDone }) {
           </div>
           <div className="grid g2">
             <SearchSelect
-              label="Categoría para las filas que no la traen"
-              options={categories}
+              label="Categoría para las filas que no la traen (opcional)"
+              options={categories.filter(c => !c.system)}
               value={cat}
               onChange={change(setCat)}
-              placeholder="Buscar categoría…"
+              placeholder="Sin categoría"
               getLabel={c => c.name}
             />
             <div className="field">
@@ -98,10 +98,13 @@ export default function ImportProducts({ onClose, onDone }) {
             </div>
             <span className="muted small">{MODES.find(m => m[0] === mode)[2]}</span>
           </div>
-          <label className="gap">
-            <input type="checkbox" checked={newCats} onChange={e => change(setNewCats)(e.target.checked)} />
-            Crear las categorías del Excel que todavía no existan
-          </label>
+          <div className="field">
+            <label>Si la categoría del Excel no existe</label>
+            <div className="chips">
+              <button type="button" className={`chip ${!newCats ? 'on' : ''}`} onClick={() => change(setNewCats)(false)}>Subir sin categoría</button>
+              <button type="button" className={`chip ${newCats ? 'on' : ''}`} onClick={() => change(setNewCats)(true)}>Crear la categoría</button>
+            </div>
+          </div>
         </>
       )}
 
@@ -111,6 +114,12 @@ export default function ImportProducts({ onClose, onDone }) {
             <b>{saved ? 'Guardado: ' : 'Revisión: '}{review.message}</b>
             <span className="muted"> · {review.with_code} con código, {review.without_code} sin código</span>
           </p>
+          {review.uncategorized > 0 && (
+            <div className="card flat mb spread" style={{ background: 'var(--warn-bg)', borderColor: 'var(--gold)', padding: '12px 16px' }}>
+              <span><b>{review.uncategorized}</b> {saved ? 'quedaron sin categoría.' : 'van a quedar sin categoría. Se la pones después en la lista.'}</span>
+              {saved && <button type="button" className="btn sm" onClick={onOrganize}>Ponerles categoría</button>}
+            </div>
+          )}
           {review.new_categories.length > 0 && (
             <div className="gap mb">
               <span className="muted small">{saved ? 'Categorías creadas:' : 'Categorías que se crearán:'}</span>

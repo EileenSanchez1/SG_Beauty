@@ -51,7 +51,7 @@ No uses SQLite en el hosting: el disco se borra en cada despliegue. Las fotos se
 | Código de barras | No. Vacía = producto sin código |
 | Nombre | Sí |
 | Gramaje | No, pero necesaria si hay varios tamaños |
-| Categoría (nombre) | Sí, en la fila o elegida al importar. Las nuevas se crean solas |
+| Categoría (nombre) | No. Vacía o mal escrita = sube «Sin categoría» y se organiza desde Productos |
 | Precio venta | Sí en productos nuevos |
 | Proveedor, Costo, Stock, Stock mínimo | No |
 

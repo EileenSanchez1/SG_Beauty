@@ -151,6 +151,20 @@ def next_sku(db: Session, cat: Category, taken: set[str] | None = None) -> str:
 
 
 # ───────────── categorías ─────────────
+NO_CATEGORY = 0  # número interno de «Sin categoría»: existe siempre y no se puede editar ni borrar
+
+
+def uncategorized(db: Session) -> Category:
+    c = db.scalar(select(Category).where(Category.code == NO_CATEGORY))
+    if not c:
+        # si alguien ya había creado una con ese nombre, se usa esa misma
+        c = next((x for x in db.scalars(select(Category)) if text_key(x.name) == "sin categoria"), None) or Category(next_seq=1)
+        c.code, c.name = NO_CATEGORY, "Sin categoría"
+        db.add(c)
+        db.flush()
+    return c
+
+
 def next_category_code(used: set[int]) -> int:
     """Número interno único de la categoría (no se muestra)."""
     code = next((n for n in [*range(100, 10000, 100), *range(101, 10000)] if n not in used), None)
@@ -339,8 +353,10 @@ def analyze(db: Session, rows: list[dict], default_cat: Category | None, default
     by_name: dict[str, list[Product]] = {}
     for p in products:
         by_name.setdefault(text_key(product_label(p)), []).append(p)
+    uncategorized(db)
     cats = db.scalars(select(Category)).all()
     cat_index = {str(c.code): c for c in cats} | {text_key(c.name): c for c in cats}
+    no_cat = next(c for c in cats if c.code == NO_CATEGORY)
     new_cats: dict[str, tuple[Category | None, str | None, str | None]] = {}  # aún sin guardar
     seen_code: dict[str, int] = {}
     seen_name: dict[str, int] = {}
@@ -380,21 +396,22 @@ def analyze(db: Session, rows: list[dict], default_cat: Category | None, default
             raw_cat = int(raw_cat)
         cat_txt = str(raw_cat or "").strip()
         item["_cat_given"] = bool(cat_txt)
-        item["category"] = cat_index.get(cat_txt) or cat_index.get(text_key(cat_txt)) if cat_txt else default_cat
+        item["category"] = cat_index.get(cat_txt) or cat_index.get(text_key(cat_txt)) if cat_txt else (default_cat or no_cat)
         if cat_txt and not item["category"]:
+            cat_name = re.sub(r"\s+", " ", cat_txt)
             if create_categories:
-                cat_name = re.sub(r"\s+", " ", cat_txt)
                 ck = text_key(cat_name)
                 if ck not in new_cats:
                     bad, warn = check_new_category(cat_name, [c.name for c in cats] + [v[0].name for v in new_cats.values() if v[0]])
                     new_cats[ck] = (None if bad else Category(name=cat_name, next_seq=1), bad, warn)
                 item["category"], bad, warn = new_cats[ck]
-                if bad:
-                    errors.append(bad)
-                else:
+                if not bad:
                     notes.append("Categoría nueva" + (f". {warn}" if warn else ""))
-            else:
-                errors.append(f"La categoría «{cat_txt}» no existe. Créala en Categorías o corrige el nombre")
+            if not item["category"]:  # no se pierde la fila: queda por organizar desde la página
+                item["category"], item["_cat_given"] = no_cat, False
+                _, warn = check_new_category(cat_name, [c.name for c in cats if c.code != NO_CATEGORY])
+                notes.append(f"La categoría «{cat_name[:80]}» no existe: queda sin categoría"
+                             + (f". {warn.split(':')[0]}" if warn else ""))
         item["supplier"] = re.sub(r"\s+", " ", str(r.get("supplier") or "")).strip()[:120]
 
         code, key = item["barcode"], text_key(full_name(name, item["size"]))
@@ -427,8 +444,6 @@ def analyze(db: Session, rows: list[dict], default_cat: Category | None, default
             seen_product.setdefault(existing.id, r["row"])
 
         if not errors and not existing:
-            if not item["category"]:
-                errors.append("Falta la categoría")
             if not item["price"]:
                 errors.append("Falta el precio de venta")
         if item["price"] and item["cost"] and item["cost"] > item["price"]:
@@ -504,7 +519,8 @@ def template_xlsx(categories: list[Category]):
         ("Nombre", "Obligatorio. Ej.: Shampoo Profesional"),
         ("Gramaje", "Ej.: 250 g, 500 ml, 1 L, 12 und. Diferencia el mismo producto en tamaños distintos: "
                     "cada tamaño va en su propia fila."),
-        ("Categoría", "Elígela de la lista o escribe una nueva. Si la dejas vacía se usa la categoría que elijas al importar."),
+        ("Categoría", "Opcional. Elígela de la lista. Si la dejas vacía o no existe, el producto sube sin categoría "
+                      "y se la pones después desde la página."),
         ("Proveedor", "Opcional. Si no existe, se crea."),
         ("Costo", "Lo que te cobra el proveedor. Opcional, pero sin él la ganancia sale inflada."),
         ("Precio venta", "Obligatorio para productos nuevos."),

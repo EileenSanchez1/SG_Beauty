@@ -19,6 +19,15 @@ export default function Users() {
     return <div className="empty"><div className="big"><Lock size={42} strokeWidth={1.5} style={{color:"var(--plum-soft)"}} /></div><p>Solo el admin puede gestionar usuarios</p></div>;
   }
 
+  const remove = async u => {
+    if (!confirm(`¿Eliminar a «${u.full_name}»?\nSi ya hizo ventas u otros movimientos, solo se le quita el acceso.`)) return;
+    try {
+      const r = await api(`/users/${u.id}`, { method: 'DELETE' });
+      toast(r.deleted ? 'Usuario eliminado' : 'Tenía movimientos: quedó inactivo y ya no puede entrar');
+      load();
+    } catch (e) { fail(e); }
+  };
+
   const save = async () => {
     if (!form.username.trim() || !form.full_name.trim()) return toast('Escribe el usuario y el nombre', 'err');
     if ((!form.id || form.password) && form.password.length < 6) return toast('La contraseña debe tener mínimo 6 caracteres', 'err');
@@ -50,7 +59,8 @@ export default function Users() {
                 <td>{u.full_name}</td>
                 <td>{u.role === 'admin' ? 'Administradora' : 'Vendedora'}</td>
                 <td>{u.active ? <span className="badge ok">Activo</span> : <span className="badge">Inactivo</span>}</td>
-                <td><button className="btn sm" onClick={() => { setForm({ ...u, password: '' }); setShow(true); }}>Editar</button></td>
+                <td><button className="btn sm" onClick={() => { setForm({ ...u, password: '' }); setShow(true); }}>Editar</button>{' '}
+                  {u.id !== user?.id && <button className="btn sm danger" onClick={() => remove(u)}>Eliminar</button>}</td>
               </tr>
             ))}
           </tbody>

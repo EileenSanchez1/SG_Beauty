@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { NAV, TITLES, money } from '../utils/format';
@@ -7,7 +7,30 @@ import { NavIcon, LogOut } from '../utils/icons';
 export default function Layout() {
   const { user, cash, logout, isAdmin } = useApp();
   const [sideOpen, setSideOpen] = useState(false);
+  const mainRef = useRef(null);
   const location = useLocation();
+
+  // En el celular cada fila se ve como tarjeta: cada dato necesita el título de su columna
+  useEffect(() => {
+    const label = () => mainRef.current?.querySelectorAll('table').forEach(t => {
+      const heads = [...t.querySelectorAll('thead th')].map(h => h.textContent.trim());
+      if (!heads.length) return;
+      t.classList.add('cards');
+      t.querySelectorAll('tbody tr:not(.grouprow)').forEach(r => [...r.children].forEach((td, i) => {
+        if (td.dataset.label !== (heads[i] || '')) td.dataset.label = heads[i] || '';
+      }));
+    });
+    label();
+    const seen = new MutationObserver(label);
+    seen.observe(mainRef.current, { childList: true, subtree: true });
+    return () => seen.disconnect();
+  }, []);
+
+  // Con el menú abierto la página de atrás no se mueve
+  useEffect(() => {
+    document.body.style.overflow = sideOpen ? 'hidden' : '';
+    return () => { document.body.style.overflow = ''; };
+  }, [sideOpen]);
   const path = location.pathname.replace(/^\//, '') || (isAdmin() ? 'dashboard' : 'pos');
   const title = TITLES[path] || 'SG BEAUTY';
 
@@ -63,11 +86,11 @@ export default function Layout() {
           </button>
         </div>
       </aside>
-      {sideOpen && <div className="overlay" onClick={() => setSideOpen(false)} style={{ zIndex: 40 }} />}
-      <main className="main">
+      {sideOpen && <div className="side-back" onClick={() => setSideOpen(false)} />}
+      <main className="main" ref={mainRef}>
         <div className="topbar">
           <div className="gap">
-            <button className="btn menu-btn" onClick={() => setSideOpen(o => !o)}>☰</button>
+            <button className="btn menu-btn" aria-label="Abrir menú" onClick={() => setSideOpen(o => !o)}>☰</button>
             <h1>{title}</h1>
           </div>
           <div className="gap">

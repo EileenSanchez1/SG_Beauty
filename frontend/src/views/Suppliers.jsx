@@ -18,6 +18,15 @@ export default function Suppliers() {
     return <div className="empty"><div className="big"><Lock size={42} strokeWidth={1.5} style={{ color: 'var(--plum-soft)' }} /></div><p>Solo el admin gestiona proveedores</p></div>;
   }
 
+  const remove = async s => {
+    if (!confirm(`¿Eliminar el proveedor «${s.name}»?\nSus productos no se borran: quedan sin proveedor.`)) return;
+    try {
+      await api(`/suppliers/${s.id}`, { method: 'DELETE' });
+      toast('Proveedor eliminado');
+      load();
+    } catch (e) { fail(e); }
+  };
+
   const save = async () => {
     if (!form.name.trim()) return toast('Nombre obligatorio', 'err');
     try {
@@ -45,7 +54,12 @@ export default function Suppliers() {
                 <td>{s.phone || '—'}</td>
                 <td>{s.email || '—'}</td>
                 <td>{s.active ? <span className="badge ok">Activo</span> : <span className="badge">Inactivo</span>}</td>
-                <td><button className="btn sm" onClick={() => setForm({ ...s })}>Editar</button></td>
+                <td>
+                  <div className="gap">
+                    <button className="btn sm" onClick={() => setForm({ ...s })}>Editar</button>
+                    <button className="btn sm danger" onClick={() => remove(s)}>Eliminar</button>
+                  </div>
+                </td>
               </tr>
             ))}
           </tbody>

@@ -253,7 +253,7 @@ export default function Pos() {
           )}
           <div className="chips">
             <button className={`chip ${!cat ? 'on' : ''}`} onClick={() => setCat(0)}><Sparkles size={14} strokeWidth={2} style={{marginRight:4}} /> Todo</button>
-            {categories.map(c => (
+            {categories.filter(c => !c.system || products.some(p => p.category_id === c.id)).map(c => (
               <button key={c.id} className={`chip ${cat === c.id ? 'on' : ''}`} onClick={() => setCat(c.id)}>
                 {c.name}
               </button>
@@ -284,7 +284,7 @@ export default function Pos() {
             </div>
           )}
         </div>
-        <div className="card cart">
+        <div className="card cart" id="carrito">
           <div className="spread">
             <h3 style={{display:"flex",alignItems:"center",gap:8}}><ShoppingCart size={18} strokeWidth={2} /> Carrito</h3>
             <button className="btn sm danger" onClick={() => setCart(new Map())}>Vaciar</button>
@@ -336,6 +336,15 @@ export default function Pos() {
           </button>
         </div>
       </div>
+
+      {lines.length > 0 && !showPay && !camera && (
+        <div className="cartbar">
+          <button className="btn ghost" onClick={() => document.getElementById('carrito')?.scrollIntoView({ behavior: 'smooth' })}>
+            <ShoppingCart size={18} /> {lines.reduce((a, l) => a + l.qty, 0)}
+          </button>
+          <button className="btn primary" disabled={!cash} onClick={() => setShowPay(true)}>Cobrar {money(total)}</button>
+        </div>
+      )}
 
       {camera && <CameraScanner continuous onCode={onCamera} onClose={() => setCamera(false)} />}
 

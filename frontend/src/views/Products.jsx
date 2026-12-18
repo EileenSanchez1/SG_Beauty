@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { Fragment, useEffect, useState, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { api, download, getToken } from '../utils/api';
@@ -22,6 +22,10 @@ export default function Products() {
   const [suppliers, setSuppliers] = useState([]);
   const [q, setQ] = useState('');
   const [camera, setCamera] = useState(false);
+  const [catFilter, setCatFilter] = useState('');
+  const [picked, setPicked] = useState(() => new Set());
+  const photoRef = useRef(null);
+  const photoFor = useRef(null);
   const [codeFilter, setCodeFilter] = useState('');
   const [params, setParams] = useSearchParams();
   const [showInactive, setShowInactive] = useState(false);
@@ -54,14 +58,68 @@ export default function Products() {
 
   const filtered = products.filter(p => {
     if (!showInactive && !p.active) return false;
+    if (catFilter && String(p.category_id) !== String(catFilter)) return false;
     if (codeFilter === 'con' && !p.barcode) return false;
     if (codeFilter === 'sin' && p.barcode) return false;
     return matchProduct(p, q) || findByCode([p], q);
   });
 
+  // La lista se acomoda sola por categoría; lo que falta por organizar va primero
+  const noCat = categories.find(c => c.system);
+  const pending = noCat ? products.filter(p => p.active && p.category_id === noCat.id).length : 0;
+  const groups = [];
+  [...filtered]
+    .sort((a, b) => (b.category_id === noCat?.id) - (a.category_id === noCat?.id)
+      || a.category.localeCompare(b.category, 'es') || a.name.localeCompare(b.name, 'es'))
+    .forEach(p => {
+      const g = groups[groups.length - 1];
+      if (g?.id === p.category_id) g.items.push(p);
+      else groups.push({ id: p.category_id, name: p.category, items: [p] });
+    });
+  const chosen = filtered.filter(p => picked.has(p.id));  // solo lo que se ve en pantalla
+  const pick = (items, on) => setPicked(prev => {
+    const next = new Set(prev);
+    items.forEach(p => (on ? next.add(p.id) : next.delete(p.id)));
+    return next;
+  });
+
+  const setCategory = async (items, categoryId) => {
+    try {
+      const r = await api('/products/bulk/category', { method: 'POST', body: { ids: items.map(p => p.id), category_id: Number(categoryId) } });
+      toast(`${items.length === 1 ? items[0].label : `${r.updated} productos`} → ${r.category}`, 'ok');
+      setPicked(new Set());
+      load();
+      loadCategories?.();
+    } catch (e) { fail(e); }
+  };
+
+  const remove = async items => {
+    const what = items.length === 1 ? `«${items[0].label}»` : `${items.length} productos`;
+    if (!confirm(`¿Eliminar ${what}? No se puede deshacer.\nLos que ya tienen ventas no se borran: quedan inactivos.`)) return;
+    try {
+      const r = await api('/products/bulk/delete', { method: 'POST', body: { ids: items.map(p => p.id) } });
+      toast([r.deleted && `${r.deleted} eliminado(s)`, r.deactivated && `${r.deactivated} con ventas: quedaron inactivos`].filter(Boolean).join(' · '));
+      setPicked(new Set());
+      load();
+      loadCategories?.();
+    } catch (e) { fail(e); }
+  };
+
+  const onPhoto = async e => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (!f || !photoFor.current) return;
+    try {
+      const image = await uploadImage(photoFor.current, f);
+      const id = photoFor.current;
+      setProducts(list => list.map(x => (x.id === id ? { ...x, image } : x)));
+      toast('Foto guardada', 'ok');
+    } catch (err) { fail(err); }
+  };
+
   const openNew = (code = '') => {
     setEdit(null);
-    setForm({ ...emptyForm, barcode: code, category_id: categories[0]?.id || '' });
+    setForm({ ...emptyForm, barcode: code });
     setPreview(null);
     setFile(null);
     setShowForm(true);
@@ -72,7 +130,7 @@ export default function Products() {
     setForm({
       name: p.name,
       size: p.size || '',
-      category_id: p.category_id || '',
+      category_id: p.category_id === noCat?.id ? '' : p.category_id,
       supplier_id: p.supplier_id || '',
       price: p.price,
       cost: p.cost ?? '',
@@ -95,10 +153,9 @@ export default function Products() {
     setPreview(URL.createObjectURL(f));
   };
 
-  const uploadImage = async (productId) => {
-    if (!file) return null;
+  const uploadImage = async (productId, f) => {
     const fd = new FormData();
-    fd.append('file', file);
+    fd.append('file', f);
     const token = getToken();
     const res = await fetch(`/api/products/${productId}/image`, {
       method: 'POST',
@@ -112,7 +169,6 @@ export default function Products() {
 
   const save = async () => {
     if (!form.name.trim()) return toast('Escribe el nombre', 'err');
-    if (!form.category_id) return toast('Elige categoría', 'err');
     if (!(Number(form.price) > 0)) return toast('Escribe el precio de venta', 'err');
     if (form.hasCode && !form.barcode.trim()) return toast('Pasa el lector por el empaque o elige «Sin código»', 'err');
     setBusy(true);
@@ -120,7 +176,7 @@ export default function Products() {
       const body = {
         name: form.name.trim(),
         size: form.size.trim(),
-        category_id: Number(form.category_id),
+        category_id: form.category_id ? Number(form.category_id) : null,
         supplier_id: form.supplier_id ? Number(form.supplier_id) : null,
         supplier: '',
         price: Number(form.price) || 0,
@@ -139,7 +195,7 @@ export default function Products() {
         productId = created.id;
         toast('Producto creado');
       }
-      if (file && productId) await uploadImage(productId);
+      if (file && productId) await uploadImage(productId, file);
       setShowForm(false);
       setFile(null);
       load();
@@ -166,6 +222,10 @@ export default function Products() {
           <button type="button" className={`chip ${showInactive ? 'on' : ''}`} onClick={() => setShowInactive(v => !v)}>
             {showInactive ? 'Incluye inactivos' : 'Solo activos'}
           </button>
+          <select className="input" style={{ width: 'auto', maxWidth: 220 }} value={catFilter} onChange={e => setCatFilter(e.target.value)} aria-label="Filtrar por categoría">
+            <option value="">Todas las categorías</option>
+            {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
           {CODE_FILTERS.map(([k, n]) => (
             <button key={k} type="button" className={`chip ${codeFilter === k ? 'on' : ''}`} onClick={() => setCodeFilter(k)}>{n}</button>
           ))}
@@ -183,10 +243,33 @@ export default function Products() {
         )}
       </div>
 
+      {isAdmin() && pending > 0 && String(catFilter) !== String(noCat.id) && (
+        <div className="card flat mb spread" style={{ background: 'var(--warn-bg)', borderColor: 'var(--gold)', padding: '12px 16px' }}>
+          <span><b>{pending}</b> producto{pending === 1 ? '' : 's'} sin categoría. Elígela en la lista y se acomodan solos.</span>
+          <button className="btn sm" onClick={() => setCatFilter(String(noCat.id))}>Ver solo esos</button>
+        </div>
+      )}
+
+      {chosen.length > 0 && (
+        <div className="card flat mb spread pickbar">
+          <b>{chosen.length} seleccionado{chosen.length === 1 ? '' : 's'}</b>
+          <div className="gap">
+            <select className="input" style={{ width: 'auto' }} value="" onChange={e => e.target.value && setCategory(chosen, e.target.value)} aria-label="Categoría para los seleccionados">
+              <option value="">Ponerles categoría…</option>
+              {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+            <button className="btn danger" onClick={() => remove(chosen)}>Eliminar</button>
+            <button className="btn ghost" onClick={() => setPicked(new Set())}>Quitar selección</button>
+          </div>
+        </div>
+      )}
+
+      <input ref={photoRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={onPhoto} />
       <div className="card">
-        <table className="table">
+        <table className="table plist">
           <thead>
             <tr>
+              {isAdmin() && <th><input type="checkbox" aria-label="Seleccionar todos" checked={filtered.length > 0 && chosen.length === filtered.length} onChange={e => pick(filtered, e.target.checked)} /></th>}
               <th></th>
               <th>Nombre</th>
               <th>Gramaje</th>
@@ -201,10 +284,22 @@ export default function Products() {
             </tr>
           </thead>
           <tbody>
-            {filtered.map(p => (
+            {groups.map(g => (
+              <Fragment key={g.id}>
+              <tr className="grouprow">
+                {isAdmin() && <td><input type="checkbox" aria-label={`Seleccionar ${g.name}`} checked={g.items.every(p => picked.has(p.id))} onChange={e => pick(g.items, e.target.checked)} /></td>}
+                <td colSpan={11}><b>{g.name}</b> <span className="muted small">({g.items.length})</span></td>
+              </tr>
+              {g.items.map(p => (
               <tr key={p.id} className={!p.active ? 'muted' : ''}>
+                {isAdmin() && <td><input type="checkbox" aria-label={`Seleccionar ${p.label}`} checked={picked.has(p.id)} onChange={e => pick([p], e.target.checked)} /></td>}
                 <td>
-                  <div className="thumb" style={{ width: 56, height: 56 }}>
+                  <div
+                    className="thumb"
+                    style={{ width: 56, height: 56, cursor: isAdmin() ? 'pointer' : undefined }}
+                    title={isAdmin() ? (p.image ? 'Cambiar foto' : 'Poner foto') : undefined}
+                    onClick={() => { if (isAdmin()) { photoFor.current = p.id; photoRef.current?.click(); } }}
+                  >
                     {p.image ? <img src={p.image} alt="" /> : <ShoppingBag size={18} strokeWidth={1.5} style={{ color: 'var(--plum-soft)' }} />}
                   </div>
                 </td>
@@ -214,7 +309,18 @@ export default function Products() {
                 </td>
                 <td>{p.size || '—'}</td>
                 <td>{p.barcode ? <code>{p.barcode}</code> : <span className="badge gold">Sin código</span>}</td>
-                <td>{p.category}</td>
+                <td>
+                  {isAdmin() ? (
+                    <select
+                      className={`input catsel ${p.category_id === noCat?.id ? 'todo' : ''}`}
+                      value={p.category_id}
+                      aria-label={`Categoría de ${p.label}`}
+                      onChange={e => setCategory(picked.has(p.id) ? chosen : [p], e.target.value)}
+                    >
+                      {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </select>
+                  ) : p.category}
+                </td>
                 <td>{p.supplier || '—'}</td>
                 <td>{money(p.price)}</td>
                 {isAdmin() && <td>{p.cost != null ? money(p.cost) : '—'}</td>}
@@ -225,10 +331,13 @@ export default function Products() {
                     <div className="gap">
                       <button className="btn sm" onClick={() => openEdit(p)}>Editar</button>
                       <button className="btn sm ghost" onClick={() => toggle(p)}>{p.active ? 'Desactivar' : 'Activar'}</button>
+                      <button className="btn sm danger" onClick={() => remove([p])}>Eliminar</button>
                     </div>
                   )}
                 </td>
               </tr>
+              ))}
+              </Fragment>
             ))}
           </tbody>
         </table>
@@ -282,10 +391,10 @@ export default function Products() {
             </div>
             <SearchSelect
               label="Categoría"
-              options={categories}
+              options={categories.filter(c => !c.system)}
               value={form.category_id}
               onChange={id => setForm(f => ({ ...f, category_id: id }))}
-              placeholder="Buscar categoría…"
+              placeholder="Sin categoría"
               getLabel={c => c.name}
             />
             <div className="field">
@@ -335,6 +444,7 @@ export default function Products() {
       {showImport && (
         <ImportProducts
           onClose={() => setShowImport(false)}
+          onOrganize={() => { setShowImport(false); setQ(''); setCodeFilter(''); setCatFilter(String(noCat?.id || '')); }}
           onDone={() => { load(); loadSuppliers(); loadCategories?.(); }}
         />
       )}

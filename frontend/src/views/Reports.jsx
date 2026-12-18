@@ -167,8 +167,8 @@ export default function Reports() {
                   </tr>
                 </thead>
                 <tbody>
-                  {top.map(p => (
-                    <tr key={p.sku}>
+                  {top.map((p, i) => (
+                    <tr key={i}>
                       <td>{p.name}</td>
                       <td>{p.qty}</td>
                       <td>{money(p.total ?? p.sales)}</td>

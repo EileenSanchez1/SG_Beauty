@@ -5,7 +5,7 @@ from xml.sax.saxutils import escape
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, File, Query, Request
 from fastapi.responses import Response, StreamingResponse
-from sqlalchemy import select, func
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session, joinedload
 
 from reportlab.lib import colors
@@ -16,7 +16,7 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, Tabl
 
 from .db import get_db
 from .models import *
-from .catalog import (MAX_MONEY, MAX_QTY, MODES, analyze, analyze_categories, barcode_variants, categories_template,
+from .catalog import (MAX_MONEY, MAX_QTY, MODES, analyze, analyze_categories, barcode_variants, categories_template, uncategorized, NO_CATEGORY,
                       clean_barcode, find_by_code, full_name, next_category_code, next_sku, norm_size, product_label, read_rows, supplier_for, template_xlsx, text_key)
 from .security import current_user, admin_only, hash_password, verify_password, make_token
 
@@ -225,6 +225,25 @@ def user_update(uid: int, d: UserIn, db: Session = Depends(get_db), me: User = D
     return user_out(u)
 
 
+@router.delete("/users/{uid}")
+def user_delete(uid: int, db: Session = Depends(get_db), me: User = Depends(admin_only)):
+    """Borra un usuario creado por error. Si ya trabajó en el sistema solo se le quita el acceso."""
+    u = db.get(User, uid)
+    if not u:
+        raise HTTPException(404, "No existe")
+    if uid == me.id:
+        raise HTTPException(400, "No puedes eliminar tu propio usuario")
+    used = any(db.scalar(select(col).where(col == uid).limit(1)) for col in (
+        Sale.user_id, CashSession.opened_by, CashMovement.user_id, StockEntry.user_id, InventoryMovement.user_id, AuditLog.user_id))
+    log_audit(db, me, "user_deactivate" if used else "user_delete", "user", uid, u.username)
+    if used:
+        u.active = False
+    else:
+        db.delete(u)
+    db.commit()
+    return dict(deleted=not used)
+
+
 # ───────────── configuración ─────────────
 @router.get("/settings")
 def settings_get(db: Session = Depends(get_db), _: User = Depends(current_user)):
@@ -255,8 +274,8 @@ class CategoryIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
 
 
-def cat_out(c: Category):
-    return dict(id=c.id, code=c.code, name=c.name)
+def cat_out(c: Category, products: int = 0):
+    return dict(id=c.id, name=c.name, system=c.code == NO_CATEGORY, products=products)
 
 
 def category_name(db: Session, name: str, cid: int | None = None) -> str:
@@ -270,7 +289,11 @@ def category_name(db: Session, name: str, cid: int | None = None) -> str:
 
 @router.get("/categories")
 def categories(db: Session = Depends(get_db), _: User = Depends(current_user)):
-    return [cat_out(c) for c in db.scalars(select(Category).order_by(Category.name))]
+    uncategorized(db)
+    db.commit()
+    n = dict(db.execute(select(Product.category_id, func.count()).group_by(Product.category_id)).all())
+    rows = sorted(db.scalars(select(Category)), key=lambda c: (c.code == NO_CATEGORY, text_key(c.name)))
+    return [cat_out(c, n.get(c.id, 0)) for c in rows]
 
 
 @router.post("/categories")
@@ -311,16 +334,35 @@ def category_update(cid: int, d: CategoryIn, db: Session = Depends(get_db), _: U
     c = db.get(Category, cid)
     if not c:
         raise HTTPException(404, "No existe")
+    if c.code == NO_CATEGORY:
+        raise HTTPException(400, "«Sin categoría» no se puede cambiar")
     c.name = category_name(db, d.name, cid)
     db.commit()
     return cat_out(c)
+
+
+@router.delete("/categories/{cid}")
+def category_delete(cid: int, db: Session = Depends(get_db), me: User = Depends(admin_only)):
+    """Borra la categoría. Sus productos no se pierden: quedan «Sin categoría»."""
+    c = db.get(Category, cid)
+    if not c:
+        raise HTTPException(404, "No existe")
+    if c.code == NO_CATEGORY:
+        raise HTTPException(400, "«Sin categoría» no se puede eliminar")
+    target = uncategorized(db)
+    moved = db.execute(update(Product).where(Product.category_id == cid).values(category_id=target.id)).rowcount
+    name = c.name
+    db.delete(c)
+    log_audit(db, me, "category_delete", "category", cid, f"{name} ({moved} productos quedaron sin categoría)")
+    db.commit()
+    return dict(moved=moved)
 
 
 # ───────────── productos ─────────────
 class ProductIn(BaseModel):
     name: str = Field(min_length=1, max_length=150)
     size: str = Field("", max_length=40)
-    category_id: int
+    category_id: int | None = None  # vacío = «Sin categoría»
     barcode: str | None = None
     origin: str = "propio"
     supplier: str = Field("", max_length=120)
@@ -375,7 +417,7 @@ def check_product(db: Session, name: str, size: str, raw_barcode: str | None, pi
 
 @router.post("/products")
 def product_create(d: ProductIn, db: Session = Depends(get_db), me: User = Depends(admin_only)):
-    cat = db.get(Category, d.category_id)
+    cat = db.get(Category, d.category_id) if d.category_id else uncategorized(db)
     if not cat:
         raise HTTPException(400, "Categoría inválida")
     name, size = d.name.strip(), norm_size(d.size)
@@ -404,12 +446,11 @@ def product_update(pid: int, d: ProductIn, db: Session = Depends(get_db), me: Us
     p = db.get(Product, pid)
     if not p:
         raise HTTPException(404, "No existe")
-    cat = db.get(Category, d.category_id)
+    cat = db.get(Category, d.category_id) if d.category_id else uncategorized(db)
     if not cat:
         raise HTTPException(400, "Categoría inválida")
     name, size = d.name.strip(), norm_size(d.size)
     barcode = check_product(db, name, size, d.barcode, pid)
-    old_cat = p.category_id
     p.name, p.size = name, size
     p.barcode = barcode
     if d.supplier_id:
@@ -423,8 +464,6 @@ def product_update(pid: int, d: ProductIn, db: Session = Depends(get_db), me: Us
         p.supplier = (d.supplier or "").strip()
     p.origin = "fabrica" if barcode else "propio"
     p.cost, p.price, p.min_stock, p.active = d.cost, d.price, d.min_stock, d.active
-    if d.category_id != old_cat:
-        p.sku = next_sku(db, cat)
     p.category_id = cat.id
     if d.image is not None:
         p.image = d.image or None
@@ -432,6 +471,45 @@ def product_update(pid: int, d: ProductIn, db: Session = Depends(get_db), me: Us
     db.commit()
     p = db.scalars(select(Product).options(joinedload(Product.category), joinedload(Product.supplier_rel)).where(Product.id == pid)).unique().first()
     return product_out(p, True)
+
+
+class BulkIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=5000)
+    category_id: int | None = None
+
+
+@router.post("/products/bulk/category")
+def products_set_category(d: BulkIn, db: Session = Depends(get_db), me: User = Depends(admin_only)):
+    """Pone la categoría a uno o varios productos a la vez."""
+    cat = db.get(Category, d.category_id) if d.category_id else uncategorized(db)
+    if not cat:
+        raise HTTPException(400, "Categoría inválida")
+    n = db.execute(update(Product).where(Product.id.in_(d.ids)).values(category_id=cat.id)).rowcount
+    log_audit(db, me, "products_category", "category", cat.id, f"{n} producto(s) en {cat.name}")
+    db.commit()
+    return dict(updated=n, category=cat.name)
+
+
+@router.post("/products/bulk/delete")
+def products_delete(d: BulkIn, db: Session = Depends(get_db), me: User = Depends(admin_only)):
+    """Borra productos. Los que ya tienen ventas solo se desactivan, para no dañar comprobantes ni reportes."""
+    rows = db.scalars(select(Product).where(Product.id.in_(d.ids)).with_for_update()).all()
+    sold = set(db.scalars(select(SaleItem.product_id).where(SaleItem.product_id.in_(d.ids))))
+    gone = [p for p in rows if p.id not in sold]
+    kept = [p for p in rows if p.id in sold]
+    for p in kept:
+        p.active = False
+    ids = [p.id for p in gone]
+    for M in (InventoryMovement, StockEntry, ProductImage):
+        db.execute(delete(M).where(M.product_id.in_(ids)))
+    names = ", ".join(product_label(p) for p in gone)
+    db.execute(delete(Product).where(Product.id.in_(ids)))
+    if gone:
+        log_audit(db, me, "products_delete", "product", None, f"{len(gone)} eliminado(s): {names}")
+    if kept:
+        log_audit(db, me, "product_deactivate", "product", None, ", ".join(product_label(p) for p in kept))
+    db.commit()
+    return dict(deleted=len(gone), deactivated=len(kept))
 
 
 class ActiveIn(BaseModel):
@@ -517,6 +595,7 @@ def products_import(
 ):
     """Carga masiva. Con dry_run=true solo revisa y muestra qué pasaría; no guarda nada.
     Las filas con error se saltan y se informan; las demás se guardan todas juntas."""
+    uncategorized(db)
     if mode not in MODES:
         raise HTTPException(400, "Opción inválida para productos que ya existen")
     cat = db.get(Category, category_id) if category_id else None
@@ -552,6 +631,7 @@ def products_import(
     return dict(
         dry_run=dry_run, ok=done, counts=n, message=" · ".join(parts),
         with_code=sum(bool(i["barcode"]) for i in valid), without_code=sum(not i["barcode"] for i in valid),
+        uncategorized=sum(i["action"] == "crear" and i["category"].code == NO_CATEGORY for i in items),
         low_count=len(low), low=low[:50], new_categories=new_categories,
         rows=[dict(row=i["row"], barcode=i["barcode"], name=i["name"], size=i["size"],
                    category=i["category"].name if i["category"] else "", price=i["price"], stock=i["stock"],
@@ -727,14 +807,27 @@ def cash_move(d: MoveIn, db: Session = Depends(get_db), me: User = Depends(curre
 
 
 @router.delete("/cash/movements/{mid}")
-def cash_move_delete(mid: int, db: Session = Depends(get_db), _: User = Depends(admin_only)):
+def cash_move_delete(mid: int, db: Session = Depends(get_db), me: User = Depends(admin_only)):
     m = db.get(CashMovement, mid)
     if not m:
         raise HTTPException(404, "No existe")
     cs = db.get(CashSession, m.session_id)
     if cs.status != "abierta":
         raise HTTPException(400, "La caja ya está cerrada")
+    log_audit(db, me, "cash_move_delete", "cash", m.id, f"{m.kind} {m.amount} {m.concept}")
     db.delete(m); db.commit()
+    return session_summary(db, cs)
+
+
+@router.put("/cash/base")
+def cash_base(d: OpenIn, db: Session = Depends(get_db), me: User = Depends(admin_only)):
+    """Corrige la base si al abrir la caja se escribió mal."""
+    cs = open_session(db)
+    if not cs:
+        raise HTTPException(400, "No hay caja abierta")
+    log_audit(db, me, "cash_base", "cash", cs.id, f"Base {cs.base} -> {d.base}")
+    cs.base = d.base
+    db.commit()
     return session_summary(db, cs)
 
 
@@ -1005,7 +1098,7 @@ def _build_report(db: Session, date_from: str | None, date_to: str | None):
             line = i.qty * i.unit_price
             revenue += line
             cost += i.qty * i.unit_cost
-            t = top.setdefault(i.sku, dict(sku=i.sku, name=i.name, qty=0, sales=0, profit=0, total=0))
+            t = top.setdefault(i.product_id or i.sku, dict(sku=i.sku, name=i.name, qty=0, sales=0, profit=0, total=0))
             t["qty"] += i.qty
             t["sales"] += line
             t["total"] += line
@@ -1315,6 +1408,20 @@ def supplier_update(sid: int, d: SupplierIn, db: Session = Depends(get_db), me: 
     log_audit(db, me, "supplier_update", "supplier", s.id, s.name)
     db.commit()
     return supplier_out(s)
+
+
+@router.delete("/suppliers/{sid}")
+def supplier_delete(sid: int, db: Session = Depends(get_db), me: User = Depends(admin_only)):
+    """Borra el proveedor. Sus productos quedan sin proveedor; el historial de entradas conserva el nombre."""
+    s = db.get(Supplier, sid)
+    if not s:
+        raise HTTPException(404, "No existe")
+    n = db.execute(update(Product).where(Product.supplier_id == sid).values(supplier_id=None, supplier="")).rowcount
+    db.execute(update(StockEntry).where(StockEntry.supplier_id == sid).values(supplier_id=None))
+    log_audit(db, me, "supplier_delete", "supplier", sid, s.name)
+    db.delete(s)
+    db.commit()
+    return dict(products=n)
 
 
 # ───────────── movimientos de inventario ─────────────

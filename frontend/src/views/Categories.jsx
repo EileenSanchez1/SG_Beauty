@@ -29,6 +29,17 @@ export default function Categories() {
 
   const openEdit = c => setForm({ id: c.id, name: c.name });
 
+  const remove = async c => {
+    const note = c.products ? `\nSus ${c.products} producto(s) quedarán sin categoría, no se borran.` : '';
+    if (!confirm(`¿Eliminar la categoría «${c.name}»?${note}`)) return;
+    try {
+      await api(`/categories/${c.id}`, { method: 'DELETE' });
+      toast('Categoría eliminada');
+      load();
+      loadCategories?.();
+    } catch (e) { fail(e); }
+  };
+
   const save = async () => {
     if (!form.name.trim()) return toast('Escribe el nombre de la categoría', 'err');
     try {
@@ -56,7 +67,7 @@ export default function Categories() {
       <div className="spread mb">
         <p className="muted">
           Organiza tus productos por tipo.
-          Al importar un Excel puedes indicar la categoría en cada fila o elegir una para todo el archivo.
+          Si eliminas una categoría, sus productos no se borran: quedan sin categoría.
         </p>
         <div className="gap">
           <button className="btn" onClick={() => setShowImport(true)}><FileSpreadsheet size={16} /> Importar Excel</button>
@@ -68,6 +79,7 @@ export default function Categories() {
           <thead>
             <tr>
               <th>Nombre</th>
+              <th>Productos</th>
               <th></th>
             </tr>
           </thead>
@@ -75,7 +87,15 @@ export default function Categories() {
             {list.map(c => (
               <tr key={c.id}>
                 <td><b>{c.name}</b></td>
-                <td><button className="btn sm" onClick={() => openEdit(c)}>Editar</button></td>
+                <td>{c.products}</td>
+                <td>
+                  {!c.system && (
+                    <div className="gap">
+                      <button className="btn sm" onClick={() => openEdit(c)}>Editar</button>
+                      <button className="btn sm danger" onClick={() => remove(c)}>Eliminar</button>
+                    </div>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>

@@ -68,21 +68,22 @@ def test_carga_lector_y_venta(c):
         ("7.70205E+12", "Código dañado", "", None, "", 1, 2, 1, 1),
         ("", "Otra cosa", "", "No existe", "", 1, 2, 1, 1),
     )
-    cat = next(x["id"] for x in c.get("/api/categories").json() if x["code"] == 200)
+    cat = next(x["id"] for x in c.get("/api/categories").json() if x["name"] == "Depilación y Cejas")
     r = imp(c, data, category_id=cat, dry_run="true").json()
-    assert r["counts"]["crear"] == 6 and r["counts"]["error"] == 4, r
-    assert (r["with_code"], r["without_code"]) == (3, 3)
+    assert r["counts"]["crear"] == 7 and r["counts"]["error"] == 3 and r["uncategorized"] == 1, r
+    assert (r["with_code"], r["without_code"]) == (3, 4)
     assert c.get("/api/products").json() == []                       # revisar no guarda
     r = imp(c, data, category_id=cat).json()
-    assert r["ok"] == 6
-    assert len(c.get("/api/products").json()) == 6
+    assert r["ok"] == 7
+    assert len(c.get("/api/products").json()) == 7
+    assert c.get("/api/products?q=Otra cosa").json()[0]["category"] == "Sin categoría"
     r = imp(c, data, category_id=cat).json()                         # subirlo dos veces no duplica
-    assert r["ok"] == 0 and r["counts"]["omitir"] == 6
-    assert len(c.get("/api/products").json()) == 6
+    assert r["ok"] == 0 and r["counts"]["omitir"] == 7
+    assert len(c.get("/api/products").json()) == 7
 
     code = lambda s: c.get("/api/products/code/" + s)
     p250, p500 = code("4006381333931").json(), code("7702045123455").json()
-    assert (p250["size"], p250["price"], p250["stock"], p250["category_code"]) == ("250 ml", 15000, 10, 300)
+    assert (p250["size"], p250["price"], p250["stock"], p250["category"]) == ("250 ml", 15000, 10, "Cabello y Capilar")
     assert (p500["size"], p500["price"]) == ("500 ml", 28000)
     assert code("012345678905").json()["name"] == "Crema Americana"   # el lector sí manda el cero
     assert code("9999999999999").status_code == 404
@@ -135,7 +136,8 @@ def test_categorias_masivas(c):
     # al importar productos también se crean las que falten, solo si se pide y solo las de filas buenas
     p = xlsx(("", "Gel X", "15 ml", "Geles UV", "", 1, 2000, 1, 1), ("", "Gel Y", "15 ml", "geles uv", "", 1, 2000, 1, 1),
              ("", "Gel Z", "", "Otra Nueva", "", 1, None, 1, 1))
-    assert imp(c, p).json()["counts"]["error"] == 3
+    r = imp(c, p, dry_run="true").json()
+    assert r["counts"]["error"] == 1 and r["uncategorized"] == 2 and r["new_categories"] == []
     r = imp(c, p, create_categories="true", dry_run="true").json()
     assert r["new_categories"] == ["Geles UV"] and r["counts"]["crear"] == 2
     assert "Geles UV" not in [x["name"] for x in c.get("/api/categories").json()]
@@ -145,6 +147,55 @@ def test_categorias_masivas(c):
     r = imp(c, xlsx(("", "Gel X", "15 ml", "Pestañas", "", 1, 3000, 9, 1)), mode="actualizar", create_categories="true").json()
     g = c.get("/api/products?q=Gel X").json()[0]
     assert (g["category"], g["price"], g["stock"]) == ("Pestañas", 3000, 1)
+
+
+def test_organizar_y_eliminar(c):
+    cats = lambda: {x["name"]: x for x in c.get("/api/categories").json()}
+    prods = lambda q: c.get("/api/products?all=1&q=" + q).json()
+    rows = [("", f"Orden {i}", "", "Categoria mal escrita", "Prov X", 100, 1000, 5, 1) for i in range(4)]
+    assert imp(c, xlsx(*rows)).json()["uncategorized"] == 4
+    ids = [p["id"] for p in prods("Orden")]
+    c.post("/api/categories", json=dict(name="Temporal"))
+    sin, tmp = cats()["Sin categoría"], cats()["Temporal"]
+    assert sin["system"] and sin["products"] >= 4
+    assert c.post("/api/products/bulk/category", json=dict(ids=ids[:3], category_id=tmp["id"])).json()["updated"] == 3
+    assert [p["category"] for p in prods("Orden")].count("Temporal") == 3
+    # volver a subir el Excel con la categoría mala no desordena lo ya organizado
+    imp(c, xlsx(*rows), mode="actualizar")
+    assert [p["category"] for p in prods("Orden")].count("Temporal") == 3
+    assert c.delete(f"/api/categories/{tmp['id']}").json()["moved"] == 3
+    assert "Temporal" not in cats() and len(prods("Orden")) == 4
+    assert c.delete(f"/api/categories/{sin['id']}").status_code == 400
+    assert c.put(f"/api/categories/{sin['id']}", json=dict(name="X")).status_code == 400
+    # uno con venta no se borra, se desactiva; los demás sí
+    abierta = bool(c.get("/api/cash/current").json())
+    if not abierta:
+        c.post("/api/cash/open", json=dict(base=0))
+    v = c.post("/api/sales", json=dict(items=[dict(product_id=ids[0], qty=1)], method="nequi")).json()
+    total = c.get("/api/reports/summary").json()["total"]
+    assert c.post("/api/products/bulk/delete", json=dict(ids=ids)).json() == dict(deleted=3, deactivated=1)
+    assert [(p["id"], p["active"]) for p in prods("Orden")] == [(ids[0], False)]
+    assert c.get("/api/reports/summary").json()["total"] == total
+    assert c.get(f"/api/sales/{v['id']}").json()["items"][0]["name"] == "Orden 0"
+    c.post(f"/api/sales/{v['id']}/void")
+    # caja: borrar una salida y corregir la base
+    b0 = c.get("/api/cash/current").json()
+    m = c.post("/api/cash/movements", json=dict(kind="gasto", amount=7000)).json()["movements"][0]
+    assert c.delete(f"/api/cash/movements/{m['id']}").json()["efectivo_esperado"] == b0["efectivo_esperado"]
+    assert c.put("/api/cash/base", json=dict(base=b0["base"] + 1000)).json()["efectivo_esperado"] == b0["efectivo_esperado"] + 1000
+    c.put("/api/cash/base", json=dict(base=b0["base"]))
+    if not abierta:
+        c.post("/api/cash/close", json=dict(counted_cash=0))
+    s = next(x for x in c.get("/api/suppliers").json() if x["name"] == "Prov X")
+    assert c.delete(f"/api/suppliers/{s['id']}").status_code == 200
+    u = c.post("/api/users", json=dict(username="error", full_name="E", password="123456")).json()
+    assert c.delete(f"/api/users/{u['id']}").json()["deleted"] is True
+    yo = c.get("/api/auth/me").json()
+    assert c.delete(f"/api/users/{yo['id']}").status_code == 400
+    h = {"Authorization": "Bearer " + c.post("/api/auth/login", json=dict(username="vendedor", password="vende123")).json()["token"]}
+    for url in (f"/api/categories/{sin['id']}", f"/api/users/{yo['id']}", "/api/suppliers/1", "/api/cash/movements/1"):
+        assert c.delete(url, headers=h).status_code == 403
+    assert c.post("/api/products/bulk/delete", headers=h, json=dict(ids=[1])).status_code == 403
 
 
 def test_producto_manual(c):

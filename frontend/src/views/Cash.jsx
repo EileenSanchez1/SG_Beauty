@@ -13,7 +13,7 @@ const KINDS = [
 ];
 
 export default function Cash() {
-  const { cash, refreshCash, toast, fail } = useApp();
+  const { cash, refreshCash, toast, fail, isAdmin } = useApp();
   const [showOpen, setShowOpen] = useState(false);
   const [showMove, setShowMove] = useState(false);
   const [base, setBase] = useState('');
@@ -28,9 +28,19 @@ export default function Cash() {
 
   const openCash = async () => {
     try {
-      await api('/cash/open', { method: 'POST', body: { base: Number(base) || 0 } });
-      toast('Caja abierta');
+      await api(cash ? '/cash/base' : '/cash/open', { method: cash ? 'PUT' : 'POST', body: { base: Number(base) || 0 } });
+      toast(cash ? 'Base corregida' : 'Caja abierta');
       setShowOpen(false);
+      await refreshCash();
+      load();
+    } catch (e) { fail(e); }
+  };
+
+  const removeMove = async m => {
+    if (!confirm(`¿Eliminar la salida de ${money(m.amount)}${m.concept ? ` (${m.concept})` : ''}?`)) return;
+    try {
+      await api(`/cash/movements/${m.id}`, { method: 'DELETE' });
+      toast('Salida eliminada');
       await refreshCash();
       load();
     } catch (e) { fail(e); }
@@ -74,6 +84,7 @@ export default function Cash() {
             <div className="card stat">
               <div className="lbl">Base inicial</div>
               <div className="val">{money(summary?.base ?? cash.base)}</div>
+              {isAdmin() && <button className="btn sm" style={{ marginTop: 8 }} onClick={() => { setBase(String(summary?.base ?? cash.base)); setShowOpen(true); }}>Corregir base</button>}
             </div>
             <div className="card stat">
               <div className="lbl">Salidas</div>
@@ -91,7 +102,7 @@ export default function Cash() {
           <div className="card">
             <table className="table">
               <thead>
-                <tr><th>Tipo</th><th>Monto</th><th>Nota</th><th>Hora</th></tr>
+                <tr><th>Tipo</th><th>Monto</th><th>Nota</th><th>Hora</th>{isAdmin() && <th></th>}</tr>
               </thead>
               <tbody>
                 {moves.map(m => (
@@ -100,6 +111,7 @@ export default function Cash() {
                     <td>{money(m.amount)}</td>
                     <td>{m.concept || '—'}</td>
                     <td>{fdt(m.created_at)}</td>
+                    {isAdmin() && <td><button className="btn sm danger" onClick={() => removeMove(m)}>Eliminar</button></td>}
                   </tr>
                 ))}
               </tbody>
@@ -111,14 +123,14 @@ export default function Cash() {
       )}
 
       {showOpen && (
-        <Modal title="Abrir caja" onClose={() => setShowOpen(false)}>
+        <Modal title={cash ? 'Corregir base' : 'Abrir caja'} onClose={() => setShowOpen(false)}>
           <div className="field">
             <label>Base en efectivo</label>
             <input className="input" type="number" value={base} onChange={e => setBase(e.target.value)} placeholder="80000" />
           </div>
           <div className="foot">
             <button className="btn" onClick={() => setShowOpen(false)}>Cancelar</button>
-            <button className="btn primary" onClick={openCash}>Abrir</button>
+            <button className="btn primary" onClick={openCash}>{cash ? 'Guardar' : 'Abrir'}</button>
           </div>
         </Modal>
       )}
