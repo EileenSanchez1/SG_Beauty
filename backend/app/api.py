@@ -1360,7 +1360,6 @@ def sale_receipt_pdf(sid: int, db: Session = Depends(get_db), me: User = Depends
     story.append(Spacer(1, 8))
     footer = settings.get("receipt_footer") or "¡Gracias por tu compra!"
     story.append(Paragraph(escape(footer), styles["Tiny"]))
-    story.append(Paragraph("Documento interno · Sin validez tributaria DIAN", styles["Tiny"]))
     doc.build(story)
     buf.seek(0)
     return StreamingResponse(
@@ -1577,13 +1576,25 @@ def backup_json(db: Session = Depends(get_db), me: User = Depends(admin_only)):
 def low_stock_whatsapp(db: Session = Depends(get_db), me: User = Depends(current_user)):
     settings = get_settings(db)
     phone = (settings.get("boss_phone") or settings.get("business_whatsapp") or "").strip()
-    lows = [p for p in db.scalars(select(Product).where(Product.active == True)).all()  # noqa
-            if p.stock <= p.min_stock]
+    lows = [
+        p for p in db.scalars(
+            select(Product).options(joinedload(Product.supplier_rel)).where(Product.active == True)
+        ).unique().all()  # noqa
+        if p.stock <= p.min_stock
+    ]
     if not lows:
         return dict(phone=phone, message="", url="", count=0)
     lines = [f"*Alerta stock bajo – {settings.get('business_name', 'Local')}*", f"{len(lows)} producto(s):", ""]
     for p in lows[:30]:
-        lines.append(f"• {product_label(p)}: {p.stock} (mín {p.min_stock})")
+        sup = ""
+        if getattr(p, "supplier_rel", None) and p.supplier_rel:
+            sup = p.supplier_rel.name
+        elif p.supplier:
+            sup = p.supplier
+        line = f"• {product_label(p)}: {p.stock} (mín {p.min_stock})"
+        if sup:
+            line += f" — {sup}"
+        lines.append(line)
     msg = "\n".join(lines)
     pnorm = "".join(c for c in phone if c.isdigit())
     if len(pnorm) == 10:

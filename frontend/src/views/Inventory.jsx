@@ -19,7 +19,16 @@ export default function Inventory() {
   const scanRef = useRef(null);
 
   useEffect(() => {
-    api('/products?all=1').then(setProducts).catch(fail);
+    const load = () => api('/products?all=1').then(setProducts).catch(fail);
+    load();
+    const onUpd = () => load();
+    const onVis = () => { if (document.visibilityState === 'visible') load(); };
+    window.addEventListener('products-updated', onUpd);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('products-updated', onUpd);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [fail]);
 
   const list = products.filter(p => p.active && (!lowOnly || p.low) && (matchProduct(p, q) || findByCode([p], q)));

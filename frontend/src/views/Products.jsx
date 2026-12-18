@@ -2,10 +2,11 @@ import { Fragment, useEffect, useState, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { api, download, getToken } from '../utils/api';
-import { money, matchProduct, findByCode } from '../utils/format';
+import { money, matchProduct, findByCode, parsePrice } from '../utils/format';
 import Modal from '../components/Modal';
 import SearchSelect from '../components/SearchSelect';
 import CameraScanner, { CameraButton } from '../components/CameraScanner';
+import ImageCropper from '../components/ImageCropper';
 import ImportProducts from './ImportProducts';
 import { Droplets, ShoppingBag, FileSpreadsheet } from '../utils/icons';
 
@@ -15,6 +16,11 @@ const emptyForm = {
 };
 
 const CODE_FILTERS = [['', 'Todos'], ['con', 'Con código'], ['sin', 'Sin código']];
+
+/** Avisa a POS, Inventario y demás que recarguen productos (foto, precio, etc.). */
+const notifyProductsChanged = () => {
+  try { window.dispatchEvent(new CustomEvent('products-updated')); } catch {}
+};
 
 export default function Products() {
   const { categories, toast, fail, isAdmin, loadCategories } = useApp();
@@ -38,6 +44,9 @@ export default function Products() {
   const [busy, setBusy] = useState(false);
   const fileRef = useRef(null);
   const nameRef = useRef(null);
+  // Recorte de foto (lista rápida o formulario)
+  const [cropFile, setCropFile] = useState(null);
+  const [cropMode, setCropMode] = useState(null); // 'quick' | 'form'
 
   const load = () => api('/products?all=1').then(setProducts).catch(fail);
   const loadSuppliers = () => api('/suppliers').then(rows => setSuppliers((rows || []).filter(s => s.active !== false))).catch(fail);
@@ -105,16 +114,14 @@ export default function Products() {
     } catch (e) { fail(e); }
   };
 
-  const onPhoto = async e => {
+  const onPhoto = e => {
     const f = e.target.files?.[0];
     e.target.value = '';
     if (!f || !photoFor.current) return;
-    try {
-      const image = await uploadImage(photoFor.current, f);
-      const id = photoFor.current;
-      setProducts(list => list.map(x => (x.id === id ? { ...x, image } : x)));
-      toast('Foto guardada', 'ok');
-    } catch (err) { fail(err); }
+    if (!f.type.startsWith('image/')) return toast('Solo imágenes', 'err');
+    if (f.size > 10 * 1024 * 1024) return toast('Máximo 10 MB', 'err');
+    setCropMode('quick');
+    setCropFile(f);
   };
 
   const openNew = (code = '') => {
@@ -132,8 +139,8 @@ export default function Products() {
       size: p.size || '',
       category_id: p.category_id === noCat?.id ? '' : p.category_id,
       supplier_id: p.supplier_id || '',
-      price: p.price,
-      cost: p.cost ?? '',
+      price: p.price ? String(p.price) : '',
+      cost: p.cost != null && p.cost !== '' ? String(p.cost) : '',
       stock: p.stock,
       min_stock: p.min_stock,
       barcode: p.barcode || '',
@@ -146,11 +153,12 @@ export default function Products() {
 
   const onPickFile = e => {
     const f = e.target.files?.[0];
+    e.target.value = '';
     if (!f) return;
     if (!f.type.startsWith('image/')) return toast('Solo imágenes', 'err');
     if (f.size > 10 * 1024 * 1024) return toast('Máximo 10 MB', 'err');
-    setFile(f);
-    setPreview(URL.createObjectURL(f));
+    setCropMode('form');
+    setCropFile(f);
   };
 
   const uploadImage = async (productId, f) => {
@@ -167,9 +175,32 @@ export default function Products() {
     return data.image;
   };
 
+  const onCropConfirm = async cropped => {
+    const mode = cropMode;
+    setCropFile(null);
+    setCropMode(null);
+    if (mode === 'form') {
+      setFile(cropped);
+      setPreview(URL.createObjectURL(cropped));
+      return;
+    }
+    // quick: subir ya
+    if (!photoFor.current) return;
+    try {
+      setBusy(true);
+      const image = await uploadImage(photoFor.current, cropped);
+      const id = photoFor.current;
+      setProducts(list => list.map(x => (x.id === id ? { ...x, image } : x)));
+      toast('Foto guardada', 'ok');
+      notifyProductsChanged();
+    } catch (err) { fail(err); }
+    finally { setBusy(false); }
+  };
+
   const save = async () => {
     if (!form.name.trim()) return toast('Escribe el nombre', 'err');
-    if (!(Number(form.price) > 0)) return toast('Escribe el precio de venta', 'err');
+    const priceVal = parsePrice(form.price);
+    if (!(priceVal > 0)) return toast('Escribe el precio de venta (ej. 130000 o 130.000)', 'err');
     if (form.hasCode && !form.barcode.trim()) return toast('Pasa el lector por el empaque o elige «Sin código»', 'err');
     setBusy(true);
     try {
@@ -179,8 +210,8 @@ export default function Products() {
         category_id: form.category_id ? Number(form.category_id) : null,
         supplier_id: form.supplier_id ? Number(form.supplier_id) : null,
         supplier: '',
-        price: Number(form.price) || 0,
-        cost: form.cost !== '' ? Number(form.cost) : 0,
+        price: priceVal,
+        cost: form.cost !== '' ? parsePrice(form.cost) : 0,
         stock: Number(form.stock) || 0,
         min_stock: Number(form.min_stock) || 0,
         barcode: form.hasCode ? form.barcode.trim() : null,
@@ -200,6 +231,7 @@ export default function Products() {
       setFile(null);
       load();
       loadSuppliers();
+      notifyProductsChanged();
     } catch (e) { fail(e); }
     finally { setBusy(false); }
   };
@@ -399,11 +431,25 @@ export default function Products() {
             />
             <div className="field">
               <label>Precio venta</label>
-              <input className="input" type="number" value={form.price} onChange={e => setForm(f => ({ ...f, price: e.target.value }))} />
+              <input
+                className="input"
+                type="text"
+                inputMode="numeric"
+                placeholder="Ej. 130000 o 130.000"
+                value={form.price}
+                onChange={e => setForm(f => ({ ...f, price: e.target.value }))}
+              />
             </div>
             <div className="field">
               <label>Precio proveedor (costo)</label>
-              <input className="input" type="number" value={form.cost} onChange={e => setForm(f => ({ ...f, cost: e.target.value }))} />
+              <input
+                className="input"
+                type="text"
+                inputMode="numeric"
+                placeholder="Ej. 80000"
+                value={form.cost}
+                onChange={e => setForm(f => ({ ...f, cost: e.target.value }))}
+              />
             </div>
             <SearchSelect
               label="Proveedor"
@@ -445,7 +491,15 @@ export default function Products() {
         <ImportProducts
           onClose={() => setShowImport(false)}
           onOrganize={() => { setShowImport(false); setQ(''); setCodeFilter(''); setCatFilter(String(noCat?.id || '')); }}
-          onDone={() => { load(); loadSuppliers(); loadCategories?.(); }}
+          onDone={() => { load(); loadSuppliers(); loadCategories?.(); notifyProductsChanged(); }}
+        />
+      )}
+
+      {cropFile && (
+        <ImageCropper
+          file={cropFile}
+          onConfirm={onCropConfirm}
+          onCancel={() => { setCropFile(null); setCropMode(null); }}
         />
       )}
     </>

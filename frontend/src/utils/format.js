@@ -49,7 +49,15 @@ export const findByCode = (products, raw) => {
     || products.find(p => p.barcode && codeKey(p.barcode) === k);
 };
 
-export const num = v => parseInt(String(v).replace(/[^\d-]/g, '')) || 0;
+/** Enteros: quita puntos de miles y todo lo que no sea dígito. Sirve para 130.000 o 130000. */
+export const num = v => parseInt(String(v).replace(/[^\d-]/g, ''), 10) || 0;
+
+/** Precio en pesos: acepta 130000, 130.000, 130,000. Sin centavos. */
+export const parsePrice = v => {
+  const s = String(v ?? '').trim();
+  if (!s) return 0;
+  return parseInt(s.replace(/[^\d]/g, ''), 10) || 0;
+};
 
 export const METHODS = {
   efectivo: ['💵', 'Efectivo'],

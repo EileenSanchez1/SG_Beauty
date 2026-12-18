@@ -28,7 +28,16 @@ export default function Pos() {
   const rate = parseFloat(settings.tax_rate || 0);
 
   useEffect(() => {
-    api('/products').then(setProducts).catch(fail);
+    const load = () => api('/products').then(setProducts).catch(fail);
+    load();
+    const onUpd = () => load();
+    const onVis = () => { if (document.visibilityState === 'visible') load(); };
+    window.addEventListener('products-updated', onUpd);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('products-updated', onUpd);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [fail]);
 
   const focusScan = () => {
