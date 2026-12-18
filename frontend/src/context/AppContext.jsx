@@ -61,6 +61,12 @@ export function AppProvider({ children }) {
     })();
   }, [start]);
 
+  useEffect(() => {
+    const out = () => { setUser(null); setCash(undefined); };
+    window.addEventListener('sesion-vencida', out);
+    return () => window.removeEventListener('sesion-vencida', out);
+  }, []);
+
   const login = async (username, password) => {
     const r = await api('/auth/login', { method: 'POST', body: { username, password } });
     setToken(r.token);

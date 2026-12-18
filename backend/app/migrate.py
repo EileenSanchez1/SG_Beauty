@@ -3,32 +3,21 @@ from sqlalchemy import text, inspect
 from .db import engine
 
 
-def _cols(table: str) -> set[str]:
-    try:
-        insp = inspect(engine)
-        return {c["name"] for c in insp.get_columns(table)}
-    except Exception:
-        return set()
-
-
 def run_migrations():
-    dialect = engine.dialect.name
+    """Agrega las columnas que falten en bases de datos ya creadas. No borra ni cambia datos."""
+    ts = "DATETIME" if engine.dialect.name == "sqlite" else "TIMESTAMP"
+    wanted = {
+        "sales": {"whatsapp_sent_at": ts, "whatsapp_phone": "VARCHAR(30) DEFAULT ''"},
+        "products": {"supplier_id": "INTEGER", "size": "VARCHAR(40) DEFAULT '' NOT NULL"},
+        "stock_entries": {"supplier_id": "INTEGER"},
+    }
+    insp = inspect(engine)
+    tables = set(insp.get_table_names())
     with engine.begin() as conn:
-        # sales: whatsapp
-        sc = _cols("sales")
-        if sc:
-            if "whatsapp_sent_at" not in sc:
-                conn.execute(text("ALTER TABLE sales ADD COLUMN whatsapp_sent_at DATETIME"))
-            if "whatsapp_phone" not in sc:
-                if dialect == "sqlite":
-                    conn.execute(text("ALTER TABLE sales ADD COLUMN whatsapp_phone VARCHAR(30) DEFAULT ''"))
-                else:
-                    conn.execute(text("ALTER TABLE sales ADD COLUMN whatsapp_phone VARCHAR(30) DEFAULT ''"))
-        # products: supplier_id
-        pc = _cols("products")
-        if pc and "supplier_id" not in pc:
-            conn.execute(text("ALTER TABLE products ADD COLUMN supplier_id INTEGER"))
-        # stock_entries: supplier_id
-        ec = _cols("stock_entries")
-        if ec and "supplier_id" not in ec:
-            conn.execute(text("ALTER TABLE stock_entries ADD COLUMN supplier_id INTEGER"))
+        for table, cols in wanted.items():
+            if table not in tables:
+                continue
+            have = {c["name"] for c in insp.get_columns(table)}
+            for col, ddl in cols.items():
+                if col not in have:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))

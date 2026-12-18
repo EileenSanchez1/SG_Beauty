@@ -30,10 +30,24 @@ export async function api(path, { method = 'GET', body, form } = {}) {
       throw new Error(typeof data.detail === 'string' ? data.detail : 'Usuario o contraseña incorrectos');
     }
     setToken(null);
-    throw new Error('Sesión vencida');
+    window.dispatchEvent(new Event('sesion-vencida'));
+    throw new Error('Sesión vencida, vuelve a entrar');
   }
   if (!res.ok) {
     throw new Error(typeof data.detail === 'string' ? data.detail : 'Revisa los datos ingresados');
   }
   return data;
+}
+
+/** Descarga un archivo protegido (Excel, PDF…). */
+export async function download(path, name) {
+  const token = getToken();
+  const res = await fetch('/api' + path, { headers: token ? { Authorization: 'Bearer ' + token } : {} });
+  if (!res.ok) throw new Error('No se pudo descargar el archivo');
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

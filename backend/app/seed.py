@@ -33,15 +33,20 @@ def run(db: Session):
         return
     for k, v in DEFAULT_SETTINGS.items():
         db.add(Setting(key=k, value=v))
-    admin_pw = os.getenv("ADMIN_PASSWORD", "admin123")
+    production = os.getenv("APP_ENV") == "production"
+    admin_pw = os.getenv("ADMIN_PASSWORD") or ("" if production else "admin123")
+    if len(admin_pw) < 6:
+        raise RuntimeError("Define ADMIN_PASSWORD (mínimo 6 caracteres) antes de iniciar en producción")
+    seller_pw = os.getenv("SELLER_PASSWORD") or ("" if production else "vendedor123")
     db.add(User(username="admin", full_name="Administradora", role="admin", password_hash=hash_password(admin_pw)))
-    db.add(User(username="vendedor", full_name="Vendedora", role="vendedor", password_hash=hash_password("vendedor123")))
+    if seller_pw:  # en producción, sin SELLER_PASSWORD, la vendedora se crea desde Usuarios y roles
+        db.add(User(username="vendedor", full_name="Vendedora", role="vendedor", password_hash=hash_password(seller_pw)))
     cats = {}
     for code, name, emoji in CATEGORIES:
         c = Category(code=code, name=name, emoji=emoji)
         db.add(c); cats[code] = c
     db.flush()
-    if os.getenv("SEED_DEMO", "1") == "1":
+    if os.getenv("SEED_DEMO", "0" if production else "1") == "1":
         demo(db, cats)
     db.commit()
 

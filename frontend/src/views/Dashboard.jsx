@@ -140,7 +140,7 @@ export default function Dashboard() {
                   {p.image ? <img src={p.image} alt="" /> : <ShoppingBag size={20} strokeWidth={1.5} style={{ color: 'var(--plum-soft)' }} />}
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <b style={{ fontSize: 14 }}>{p.name}</b>
+                  <b style={{ fontSize: 14 }}>{p.label}</b>
                   <div className="small muted">{p.sku} · mín. {p.min_stock}</div>
                 </div>
                 <span className="badge red">{p.stock} und</span>

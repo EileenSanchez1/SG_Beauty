@@ -2,11 +2,24 @@ import os, hmac, hashlib, secrets, time
 import jwt
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from pathlib import Path
 from sqlalchemy.orm import Session
 from .db import get_db
 from .models import User
 
-SECRET = os.getenv("SECRET_KEY", "cambia-esta-clave-en-Secrets-de-Replit")
+
+
+def _load_secret() -> str:
+    """Usa SECRET_KEY; si no está definida crea una clave propia de este equipo (nunca una fija en el código)."""
+    if key := os.getenv("SECRET_KEY"):
+        return key
+    f = Path(__file__).resolve().parent.parent / ".secret_key"
+    if not f.exists():
+        f.write_text(secrets.token_hex(32))
+    return f.read_text().strip()
+
+
+SECRET = _load_secret()
 bearer = HTTPBearer(auto_error=False)
 
 

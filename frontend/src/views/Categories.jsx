@@ -60,7 +60,7 @@ export default function Categories() {
       <div className="spread mb">
         <p className="muted">
           Cada categoría tiene un código (100, 200, 300…) que forma el SKU automático (ej. 100-001).
-          Al importar Excel eliges la categoría y todos los productos de ese archivo quedan en ella.
+          Al importar un Excel puedes indicar la categoría en cada fila o elegir una para todo el archivo.
         </p>
         <button className="btn primary" onClick={openNew}><Plus size={16} style={{ marginRight: 6 }} /> Nueva categoría</button>
       </div>

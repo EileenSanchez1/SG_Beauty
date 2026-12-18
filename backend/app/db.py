@@ -2,11 +2,12 @@ import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
 
-# En Replit: activa PostgreSQL y se crea la variable DATABASE_URL automáticamente.
-# Si no existe, usa SQLite local (solo para probar).
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./belleza.db")
+# En producción define DATABASE_URL con tu PostgreSQL. Si no existe, usa SQLite local.
+DATABASE_URL = (os.getenv("DATABASE_URL") or "sqlite:///./belleza.db").strip()
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+if DATABASE_URL.startswith("postgresql://"):  # usar el driver instalado (psycopg2) sin importar la versión de SQLAlchemy
+    DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
 
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=True)

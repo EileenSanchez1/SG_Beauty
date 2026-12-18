@@ -52,7 +52,6 @@ export const NavIcons = {
   inventory: Package,
   movements: History,
   suppliers: Truck,
-  labels: Tag,
   cash: Wallet,
   close: Calculator,
   sales: Receipt,

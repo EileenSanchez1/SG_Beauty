@@ -1,0 +1,12 @@
+node_modules/
+venv/
+.venv/
+dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+.env
+.secret_key
+backend/static/uploads/*
+!backend/static/uploads/.gitkeep

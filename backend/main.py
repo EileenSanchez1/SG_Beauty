@@ -14,7 +14,9 @@ except ImportError:
             k, v = line.split("=", 1)
             os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
-from fastapi import FastAPI
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -27,46 +29,49 @@ from app.migrate import run_migrations
 BASE = os.path.dirname(os.path.abspath(__file__))
 FRONTEND_DIST = os.path.join(os.path.dirname(BASE), "frontend", "dist")
 
-app = FastAPI(title="Sistema de Gestión – Distribuidora de Belleza")
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-
-@app.on_event("startup")
-def startup():
+@asynccontextmanager
+async def lifespan(_: FastAPI):
     Base.metadata.create_all(engine)
-    try:
-        run_migrations()
-    except Exception as e:
-        print("migrate warning:", e)
+    run_migrations()
     with SessionLocal() as db:
         seed.run(db)
+    yield
+
+
+app = FastAPI(title="Sistema de Gestión – Distribuidora de Belleza", lifespan=lifespan)
+
+# La interfaz se sirve desde este mismo servidor; CORS solo hace falta si la alojas en otro dominio.
+origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+if origins:
+    app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"], allow_headers=["*"])
+
+
+@app.get("/healthz")
+def healthz():
+    return {"ok": True}
 
 
 app.include_router(router)
 
-# Static uploads (images)
+# Fotos antiguas guardadas en disco (las nuevas van en la base de datos)
 uploads_dir = os.path.join(BASE, "static", "uploads")
 os.makedirs(uploads_dir, exist_ok=True)
 app.mount("/static/uploads", StaticFiles(directory=uploads_dir), name="uploads")
 
-# Serve React production build if available
+# Interfaz React compilada
 if os.path.isdir(FRONTEND_DIST):
-    app.mount("/assets", StaticFiles(directory=os.path.join(FRONTEND_DIST, "assets")), name="assets")
+    DIST = Path(FRONTEND_DIST).resolve()
+    app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
 
-    @app.get("/{full_path:path}")
+    @app.get("/{full_path:path}", include_in_schema=False)
     def spa(full_path: str):
-        # API already handled by router
-        index = os.path.join(FRONTEND_DIST, "index.html")
-        if os.path.isfile(index):
-            return FileResponse(index)
-        return {"detail": "Frontend no construido. Ejecuta npm run build en /frontend"}
+        if full_path.startswith("api/"):
+            raise HTTPException(404, "Ruta no encontrada")
+        f = (DIST / full_path).resolve()
+        if full_path and f.is_file() and f.is_relative_to(DIST):
+            return FileResponse(f)  # logo y demás archivos públicos
+        return FileResponse(DIST / "index.html", headers={"Cache-Control": "no-cache"})
 else:
     @app.get("/")
     def root():

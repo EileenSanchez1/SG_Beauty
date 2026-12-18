@@ -1,13 +1,13 @@
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useDeferredValue, useEffect, useMemo, useState, useRef, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { api } from '../utils/api';
-import { money, METHODS, FINANCE_METHODS, FINANCE_RATE } from '../utils/format';
+import { money, METHODS, FINANCE_METHODS, FINANCE_RATE, findByCode, matchProduct } from '../utils/format';
 import { Sparkles, ShoppingCart, ShoppingBag } from '../utils/icons';
 import Modal from '../components/Modal';
 
-const REASONS = ['Cliente lista 5%', 'Promoción', 'Ajuste', 'Otro']; // fallback if not below
-const REASONS_UNUSED = ['Producto dañado', 'Cliente frecuente', 'Promoción', 'Regateo', 'Otro'];
+const REASONS = ['Cliente lista 5%', 'Promoción', 'Ajuste', 'Otro'];
+const PAGE = 60;
 
 export default function Pos() {
   const { cash, categories, settings, toast, fail, isAdmin } = useApp();
@@ -16,6 +16,11 @@ export default function Pos() {
   const [cat, setCat] = useState(0);
   const [q, setQ] = useState('');
   const [showPay, setShowPay] = useState(false);
+  const [paying, setPaying] = useState(false);
+  const [missing, setMissing] = useState('');   // último código leído que no está registrado
+  const [limit, setLimit] = useState(PAGE);
+  const cartRef = useRef(cart);
+  cartRef.current = cart;
   const [payData, setPayData] = useState({ method: 'efectivo', received: '', discount: 0, reason: '', customer_name: '', customer_phone: '' });
   const scanRef = useRef(null);
   const rate = parseFloat(settings.tax_rate || 0);
@@ -28,33 +33,47 @@ export default function Pos() {
     if (window.matchMedia('(hover:hover)').matches) scanRef.current?.focus();
   };
 
+  useEffect(() => { focusScan(); }, []);
+
+  // El lector escribe como un teclado: si el cursor no está en un campo, lo mandamos al buscador
+  useEffect(() => {
+    if (showPay) return;
+    const onKey = e => {
+      if (e.ctrlKey || e.altKey || e.metaKey || e.key.length !== 1 || e.key === ' ') return;
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)) return;
+      scanRef.current?.focus();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showPay]);
+
+  const canOversell = isAdmin() && settings.allow_negative_stock === '1';
+
   const add = useCallback((p) => {
     if (!cash) {
       toast('La caja está cerrada', 'err');
       return;
     }
-    setCart(prev => {
-      const next = new Map(prev);
-      const cur = next.get(p.id);
-      const qty = (cur?.qty || 0) + 1;
-      if (qty > p.stock) {
-        toast(`Solo hay ${p.stock} unidades de ${p.name}`, 'err');
-        return prev;
-      }
-      next.set(p.id, { p, qty });
-      return next;
-    });
-    focusScan();
-  }, [cash, toast]);
-
-  const filtered = products.filter(p => {
-    if (cat && p.category_id !== cat) return false;
-    if (q) {
-      const ql = q.toLowerCase();
-      return p.name.toLowerCase().includes(ql) || p.sku?.toLowerCase().includes(ql) || p.barcode?.toLowerCase().includes(ql);
+    const qty = (cartRef.current.get(p.id)?.qty || 0) + 1;
+    if (qty > p.stock && !canOversell) {
+      toast(p.stock > 0 ? `Solo hay ${p.stock} unidades de ${p.label}` : `${p.label} está agotado`, 'err');
+      focusScan();
+      return;
     }
-    return true;
-  });
+    const next = new Map(cartRef.current);
+    next.set(p.id, { p, qty });
+    cartRef.current = next; // lecturas seguidas muy rápidas ven siempre la cantidad al día
+    setCart(next);
+    setMissing('');
+    focusScan();
+  }, [cash, toast, canOversell]);
+
+  const dq = useDeferredValue(q); // filtrar no frena la escritura del lector
+  const filtered = useMemo(
+    () => products.filter(p => (!cat || p.category_id === cat) && matchProduct(p, dq)),
+    [products, cat, dq],
+  );
+  useEffect(() => { setLimit(PAGE); }, [cat, dq]);
 
   const lines = [...cart.values()];
   const sub = lines.reduce((a, l) => a + l.qty * l.p.price, 0);
@@ -64,31 +83,50 @@ export default function Pos() {
   const finance = FINANCE_METHODS.includes(payData.method) ? Math.round(net * FINANCE_RATE) : 0;
   const total = net + tax + finance;
 
-  const onScanKey = e => {
-    if (e.key !== 'Enter') return;
+  const onScanKey = async e => {
+    if (e.key !== 'Enter' && e.key !== 'Tab') return; // hay lectores que terminan con Tab
     const code = e.target.value.trim();
     if (!code) return;
-    let p = products.find(x => x.sku === code || x.barcode === code);
-    if (!p) {
-      const hits = products.filter(x => x.name.toLowerCase().includes(code.toLowerCase()));
-      if (hits.length === 1) p = hits[0];
-    }
-    if (p) {
-      add(p);
+    const known = findByCode(products, code);
+    if (e.key === 'Tab' && !known) return;
+    e.preventDefault();
+    if (known) {
       setQ('');
-      e.target.value = '';
+      add(known);
+      return;
+    }
+    if (/^\d{6,}$/.test(code)) {
+      setQ(''); // deja el campo limpio para la siguiente lectura
+      try {
+        // Puede ser un producto que acaban de registrar desde otro equipo
+        const fresh = await api(`/products/code/${encodeURIComponent(code)}`);
+        setProducts(list => [...list.filter(x => x.id !== fresh.id), fresh]);
+        add(fresh);
+      } catch (err) {
+        if (err.message === 'Código no encontrado') setMissing(code);
+        else fail(err);
+      }
+      return;
+    }
+    const hits = products.filter(x => matchProduct(x, code));
+    if (hits.length === 1) {
+      setQ('');
+      add(hits[0]);
+    } else if (hits.length) {
+      toast(`Hay ${hits.length} productos parecidos: elige el gramaje correcto`);
     } else {
-      toast(`Código «${code}» no encontrado`, 'err');
+      toast(`No encontré «${code}»`, 'err');
     }
   };
 
   const doPay = async () => {
     if (!cash) return toast('La caja está cerrada', 'err');
-    if (!lines.length) return;
+    if (!lines.length || paying) return;
     const discountCheck = Math.max(0, Number(payData.discount) || 0);
     if (discountCheck > 0 && !(payData.reason || '').trim()) {
       return toast('Si hay descuento, indica el motivo', 'err');
     }
+    setPaying(true);
     try {
       const discountVal = Math.max(0, Math.min(Number(payData.discount) || 0, sub));
       const body = {
@@ -145,6 +183,8 @@ export default function Pos() {
       }
     } catch (e) {
       fail(e);
+    } finally {
+      setPaying(false);
     }
   };
 
@@ -173,6 +213,15 @@ export default function Pos() {
             </div>
             <button className="btn ghost" onClick={() => { setQ(''); focusScan(); }} title="Limpiar">✕</button>
           </div>
+          {missing && (
+            <div className="card flat mb spread" style={{ background: 'var(--warn-bg)', borderColor: 'var(--gold)', padding: '12px 16px' }}>
+              <span>El código <b>{missing}</b> no está registrado. Búscalo por el nombre{isAdmin() ? ' o regístralo:' : '.'}</span>
+              <div className="gap">
+                {isAdmin() && <Link className="btn sm" to={`/products?codigo=${encodeURIComponent(missing)}`}>Registrar producto</Link>}
+                <button className="btn sm ghost" onClick={() => { setMissing(''); focusScan(); }}>Cerrar</button>
+              </div>
+            </div>
+          )}
           <div className="chips">
             <button className={`chip ${!cat ? 'on' : ''}`} onClick={() => setCat(0)}><Sparkles size={14} strokeWidth={2} style={{marginRight:4}} /> Todo</button>
             {categories.map(c => (
@@ -182,16 +231,17 @@ export default function Pos() {
             ))}
           </div>
           <div className="catalog">
-            {filtered.map(p => (
+            {filtered.slice(0, limit).map(p => (
               <button
                 key={p.id}
                 className={`pcard ${p.low ? 'low' : ''} ${p.stock <= 0 ? 'out' : ''}`}
-                onClick={() => p.stock > 0 && add(p)}
-                disabled={p.stock <= 0}
+                onClick={() => add(p)}
+                disabled={p.stock <= 0 && !canOversell}
               >
                 <div className="thumb">{p.image ? <img src={p.image} alt="" /> : (p.emoji || <ShoppingBag size={20} strokeWidth={1.5} style={{color:'var(--plum-soft)'}} />)}</div>
                 <div className="info">
                   <b>{p.name}</b>
+                  {p.size && <span className="badge">{p.size}</span>}
                   <span className="muted small">{p.sku}</span>
                   <span className="price">{money(p.price)}</span>
                   <span className={`stock ${p.low ? 'red' : ''}`}>{p.stock} und</span>
@@ -200,6 +250,11 @@ export default function Pos() {
             ))}
             {!filtered.length && <div className="empty"><div className="big">🔍</div><p>Sin productos que coincidan</p></div>}
           </div>
+          {filtered.length > limit && (
+            <div className="center mt">
+              <button className="btn ghost" onClick={() => setLimit(n => n + PAGE)}>Ver más ({filtered.length - limit})</button>
+            </div>
+          )}
         </div>
         <div className="card cart">
           <div className="spread">
@@ -211,6 +266,7 @@ export default function Pos() {
               <div className="line" key={l.p.id}>
                 <div>
                   <div className="nm">{l.p.name}</div>
+                  {l.p.size && <span className="badge">{l.p.size}</span>}
                   <div className="small muted">{money(l.p.price)} c/u</div>
                 </div>
                 <div className="right"><b>{money(l.qty * l.p.price)}</b></div>
@@ -276,6 +332,13 @@ export default function Pos() {
             <div className="field">
               <label>Recibido</label>
               <input className="input" type="number" value={payData.received} onChange={e => setPayData(d => ({ ...d, received: e.target.value }))} placeholder={String(total)} />
+              {Number(payData.received) > 0 && (
+                <p className="muted small" style={{ margin: 0 }}>
+                  {Number(payData.received) >= total
+                    ? <>Cambio: <b>{money(Number(payData.received) - total)}</b></>
+                    : <>Faltan <b>{money(total - Number(payData.received))}</b></>}
+                </p>
+              )}
             </div>
           )}
           <div className="field">
@@ -301,7 +364,7 @@ export default function Pos() {
           </div>
           <div className="foot">
             <button className="btn" onClick={() => setShowPay(false)}>Cancelar</button>
-            <button className="btn primary" onClick={doPay}>Confirmar · {money(total)}</button>
+            <button className="btn primary" disabled={paying} onClick={doPay}>{paying ? 'Guardando…' : `Confirmar · ${money(total)}`}</button>
           </div>
         </Modal>
       )}

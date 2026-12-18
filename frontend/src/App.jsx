@@ -8,7 +8,6 @@ import Pos from './views/Pos';
 import Products from './views/Products';
 import Categories from './views/Categories';
 import Inventory from './views/Inventory';
-import Labels from './views/Labels';
 import Cash from './views/Cash';
 import Close from './views/Close';
 import Sales from './views/Sales';
@@ -31,7 +30,6 @@ function PrivateRoutes() {
         <Route path="/inventory" element={<Inventory />} />
         <Route path="/movements" element={<Movements />} />
         <Route path="/suppliers" element={<Suppliers />} />
-        <Route path="/labels" element={<Labels />} />
         <Route path="/cash" element={<Cash />} />
         <Route path="/close" element={<Close />} />
         <Route path="/sales" element={<Sales />} />

@@ -204,7 +204,7 @@ export default function Sales() {
               <tr key={s.id}>
                 <td><code>{String(s.number).padStart(5, '0')}</code></td>
                 <td>{fdt(s.created_at)}</td>
-                {isAdmin() && <td>{s.user || '—'}</td>}
+                {isAdmin() && <td>{s.seller || '—'}</td>}
                 <td>{METHODS[s.method]?.[1] || s.method}</td>
                 <td><b>{money(s.total)}</b></td>
                 <td>

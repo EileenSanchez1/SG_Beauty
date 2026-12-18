@@ -1,6 +1,6 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from sqlalchemy import String, Integer, Boolean, DateTime, ForeignKey, Text
+from sqlalchemy import String, Integer, Boolean, DateTime, ForeignKey, LargeBinary, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .db import Base
 
@@ -56,6 +56,7 @@ class Product(Base):
     sku: Mapped[str] = mapped_column(String(20), unique=True)  # 100-001
     barcode: Mapped[str | None] = mapped_column(String(40), unique=True, nullable=True)
     name: Mapped[str] = mapped_column(String(150))
+    size: Mapped[str] = mapped_column(String(40), default="", server_default="")  # gramaje: 250 g, 500 ml…
     category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"))
     origin: Mapped[str] = mapped_column(String(10), default="propio")  # fabrica | propio
     supplier: Mapped[str] = mapped_column(String(120), default="")  # texto legado
@@ -69,6 +70,14 @@ class Product(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     category = relationship("Category", back_populates="products")
     supplier_rel = relationship("Supplier")
+
+
+class ProductImage(Base):
+    """Foto del producto. Va en la base de datos porque el disco del hosting se borra en cada despliegue."""
+    __tablename__ = "product_images"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), index=True)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 class StockEntry(Base):

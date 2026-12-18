@@ -23,6 +23,33 @@ export const addDays = (iso, n) => {
   return d.toISOString().slice(0, 10);
 };
 
+/** Texto sin tildes ni mayúsculas, para buscar. */
+export const plain = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+/** Busca todas las palabras en cualquier orden: «shampoo 500» encuentra «Shampoo Profesional 500 ml». */
+export const matchProduct = (p, q) => {
+  const words = plain(q).split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = plain([p.name, p.size, p.size?.replace(/\s+/g, ''), p.sku, p.barcode, p.supplier, p.category].join(' '));
+  return words.every(w => hay.includes(w));
+};
+
+/** Igual que el servidor: Excel y algunos lectores quitan o ponen ceros a la izquierda. */
+const codeKey = c => {
+  if (!/^\d+$/.test(c)) return c;
+  const k = c.replace(/^0+/, '');
+  return k.length >= 6 ? k : c;
+};
+
+export const findByCode = (products, raw) => {
+  const code = String(raw || '').trim();
+  if (!code) return undefined;
+  const k = codeKey(code);
+  return products.find(p => p.barcode === code)
+    || products.find(p => p.barcode && codeKey(p.barcode) === k)
+    || products.find(p => p.sku === code);
+};
+
 export const num = v => parseInt(String(v).replace(/[^\d-]/g, '')) || 0;
 
 export const METHODS = {
@@ -45,6 +72,8 @@ export const KINDS = {
   ahorro: ['ahorro', 'Ahorro del jefe'],
   aseo: ['aseo', 'Aseo / tinto'],
   gasto: ['gasto', 'Gasto'],
+  propina: ['propina', 'Propina'],
+  proveedor: ['proveedor', 'Pago a proveedor'],
   otro: ['otro', 'Otro'],
 };
 
@@ -65,7 +94,6 @@ export const NAV = [
   ['inventory', 'inventory', 'Inventario y pedidos', false],
   ['movements', 'movements', 'Movimientos stock', true],
   ['suppliers', 'suppliers', 'Proveedores', true],
-  ['labels', 'labels', 'Etiquetas', true],
   ['sep', 'Dinero'],
   ['cash', 'cash', 'Caja chica y gastos', false],
   ['close', 'close', 'Cierre de caja', false],
@@ -85,7 +113,6 @@ export const TITLES = {
   inventory: 'Inventario y pedidos',
   movements: 'Movimientos de inventario',
   suppliers: 'Proveedores',
-  labels: 'Etiquetas',
   cash: 'Caja chica y gastos',
   close: 'Cierre de caja',
   sales: 'Comprobantes',

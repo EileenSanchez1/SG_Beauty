@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { api, getToken } from '../utils/api';
+import { api, download as downloadFile } from '../utils/api';
+import { findByCode, matchProduct } from '../utils/format';
+import Modal from '../components/Modal';
 import { AlertTriangle, ClipboardList, Package, Download, MessageCircle } from '../utils/icons';
 
 export default function Inventory() {
@@ -9,30 +11,58 @@ export default function Inventory() {
   // Vendedora entra directo a "por agotarse"
   const [lowOnly, setLowOnly] = useState(!isAdmin());
 
+  const [q, setQ] = useState('');
+  const [move, setMove] = useState(null); // { p, kind: 'entrada' | 'ajuste', qty, cost, note }
+  const [busy, setBusy] = useState(false);
+  const scanRef = useRef(null);
+
   useEffect(() => {
     api('/products?all=1').then(setProducts).catch(fail);
   }, [fail]);
 
-  const list = lowOnly ? products.filter(p => p.low && p.active) : products.filter(p => p.active);
+  const list = products.filter(p => p.active && (!lowOnly || p.low) && (matchProduct(p, q) || findByCode([p], q)));
+
+  const openMove = (p, kind) => setMove({ p, kind, qty: kind === 'ajuste' ? String(p.stock) : '', cost: '', note: '' });
+
+  // Al llegar mercancía: pasa el lector y se abre la entrada de ese producto
+  const onScan = e => {
+    if (e.key !== 'Enter' || !q.trim()) return;
+    const active = products.filter(p => p.active);
+    const hits = active.filter(p => matchProduct(p, q));
+    const p = findByCode(active, q) || (hits.length === 1 ? hits[0] : null);
+    if (p && isAdmin()) { openMove(p, 'entrada'); setQ(''); }
+    else if (!p && !hits.length) { toast(`«${q.trim()}» no está registrado`, 'err'); setQ(''); }
+  };
+
+  const saveMove = async () => {
+    const n = move.qty === '' ? NaN : Number(move.qty);
+    const entry = move.kind === 'entrada';
+    if (!Number.isInteger(n) || n < (entry ? 1 : 0)) return toast('Escribe una cantidad válida', 'err');
+    setBusy(true);
+    try {
+      const body = entry
+        ? { product_id: move.p.id, qty: n, unit_cost: move.cost === '' ? null : Number(move.cost), note: move.note.trim() }
+        : { product_id: move.p.id, new_stock: n, note: move.note.trim() || 'Ajuste de inventario' };
+      const up = await api(entry ? '/inventory/entry' : '/inventory/adjust', { method: 'POST', body });
+      setProducts(ps => ps.map(x => (x.id === up.id ? up : x)));
+      toast(`${up.label}: ahora hay ${up.stock}`, 'ok');
+      setMove(null);
+      setTimeout(() => scanRef.current?.focus(), 0);
+    } catch (e) { fail(e); }
+    finally { setBusy(false); }
+  };
   const orderList = products.filter(p => p.low && p.active);
 
   const printOrder = () => {
     const text = orderList.map(p =>
-      `${p.sku} · ${p.name} · stock ${p.stock} (mín ${p.min_stock}) · pedir ~${Math.max(p.min_stock * 2 - p.stock, p.min_stock)} · ${p.supplier || ''}`
+      `${p.sku} · ${p.label} · stock ${p.stock} (mín ${p.min_stock}) · pedir ~${Math.max(p.min_stock * 2 - p.stock, p.min_stock)} · ${p.supplier || ''}`
     ).join('\n');
     navigator.clipboard?.writeText(text).then(() => toast('Lista copiada al portapapeles'));
   };
 
   const download = async (path, name) => {
     try {
-      const token = getToken();
-      const res = await fetch('/api' + path, { headers: token ? { Authorization: 'Bearer ' + token } : {} });
-      if (!res.ok) throw new Error('No se pudo exportar');
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url; a.download = name; a.click();
-      URL.revokeObjectURL(url);
+      await downloadFile(path, name);
       toast('Archivo descargado');
     } catch (e) { fail(e); }
   };
@@ -70,6 +100,10 @@ export default function Inventory() {
 
       <div className="spread mb">
         <div className="gap">
+          <div className="search" style={{ minWidth: 260 }}>
+            <input className="input" ref={scanRef} value={q} onChange={e => setQ(e.target.value)} onKeyDown={onScan}
+              placeholder={isAdmin() ? 'Escanea para dar entrada o busca…' : 'Escanea o busca por nombre…'} />
+          </div>
           <button type="button" className={`chip ${!lowOnly ? 'on' : ''}`} onClick={() => setLowOnly(false)}>Todos</button>
           <button type="button" className={`chip ${lowOnly ? 'on' : ''}`} onClick={() => setLowOnly(true)}>
             <AlertTriangle size={14} style={{ marginRight: 4 }} /> Por agotarse
@@ -103,18 +137,27 @@ export default function Inventory() {
               <th>Stock</th>
               <th>Mínimo</th>
               <th>Estado</th>
+              {isAdmin() && <th></th>}
             </tr>
           </thead>
           <tbody>
             {list.map(p => (
               <tr key={p.id}>
                 <td><code>{p.sku}</code></td>
-                <td><b>{p.name}</b></td>
+                <td><b>{p.name}</b>{p.size && <div className="muted small">{p.size}</div>}</td>
                 <td>{p.category}</td>
                 <td>{p.supplier || '—'}</td>
                 <td>{p.stock}</td>
                 <td>{p.min_stock}</td>
                 <td>{p.low ? <span className="badge red">Por surtir</span> : <span className="badge ok">OK</span>}</td>
+                {isAdmin() && (
+                  <td>
+                    <div className="gap">
+                      <button className="btn sm" onClick={() => openMove(p, 'entrada')}>+ Entrada</button>
+                      <button className="btn sm ghost" onClick={() => openMove(p, 'ajuste')}>Ajustar</button>
+                    </div>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -126,6 +169,31 @@ export default function Inventory() {
           </div>
         )}
       </div>
+
+      {move && (
+        <Modal title={move.kind === 'entrada' ? 'Entrada de mercancía' : 'Ajustar stock'} onClose={() => !busy && setMove(null)}>
+          <p style={{ marginTop: 0 }}><b>{move.p.label}</b> <span className="muted">· {move.p.sku} · hay {move.p.stock}</span></p>
+          <div className="field">
+            <label>{move.kind === 'entrada' ? 'Unidades que llegaron' : 'Unidades que hay realmente'}</label>
+            <input className="input" type="number" min={0} autoFocus value={move.qty} onChange={e => setMove(m => ({ ...m, qty: e.target.value }))} />
+          </div>
+          {move.kind === 'entrada' && (
+            <div className="field">
+              <label>Nuevo costo por unidad (solo si cambió)</label>
+              <input className="input" type="number" min={0} value={move.cost} placeholder={String(move.p.cost ?? '')} onChange={e => setMove(m => ({ ...m, cost: e.target.value }))} />
+            </div>
+          )}
+          <div className="field">
+            <label>Nota (opcional)</label>
+            <input className="input" maxLength={200} value={move.note} onChange={e => setMove(m => ({ ...m, note: e.target.value }))}
+              placeholder={move.kind === 'entrada' ? 'Ej. factura 123' : 'Ej. producto dañado, conteo físico'} />
+          </div>
+          <div className="foot">
+            <button className="btn" disabled={busy} onClick={() => setMove(null)}>Cancelar</button>
+            <button className="btn primary" disabled={busy} onClick={saveMove}>{busy ? 'Guardando…' : 'Guardar'}</button>
+          </div>
+        </Modal>
+      )}
     </>
   );
 }

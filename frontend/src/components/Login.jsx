@@ -43,9 +43,6 @@ export default function Login() {
             {busy ? 'Entrando…' : 'Entrar'}
           </button>
         </form>
-        <div className="hint">
-          <b>Demo:</b> <code>admin</code> / <code>admin123</code> (administrador) · <code>vendedor</code> / <code>vendedor123</code>
-        </div>
       </div>
     </div>
   );

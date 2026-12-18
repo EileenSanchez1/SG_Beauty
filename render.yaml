@@ -1,0 +1,14 @@
+# Render → New → Blueprint → elegir este repositorio
+services:
+  - type: web
+    name: sg-beauty
+    runtime: docker
+    plan: free            # se duerme tras 15 min sin uso; con un plan pago no se duerme
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATABASE_URL     # cadena de conexión de PostgreSQL (Neon)
+        sync: false
+      - key: ADMIN_PASSWORD   # contraseña inicial del usuario admin (mínimo 6)
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
