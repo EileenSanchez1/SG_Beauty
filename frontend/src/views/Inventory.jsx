@@ -3,6 +3,7 @@ import { useApp } from '../context/AppContext';
 import { api, download as downloadFile } from '../utils/api';
 import { findByCode, matchProduct } from '../utils/format';
 import Modal from '../components/Modal';
+import CameraScanner, { CameraButton } from '../components/CameraScanner';
 import { AlertTriangle, ClipboardList, Package, Download, MessageCircle } from '../utils/icons';
 
 export default function Inventory() {
@@ -13,6 +14,7 @@ export default function Inventory() {
 
   const [q, setQ] = useState('');
   const [move, setMove] = useState(null); // { p, kind: 'entrada' | 'ajuste', qty, cost, note }
+  const [camera, setCamera] = useState(false);
   const [busy, setBusy] = useState(false);
   const scanRef = useRef(null);
 
@@ -55,7 +57,7 @@ export default function Inventory() {
 
   const printOrder = () => {
     const text = orderList.map(p =>
-      `${p.sku} · ${p.label} · stock ${p.stock} (mín ${p.min_stock}) · pedir ~${Math.max(p.min_stock * 2 - p.stock, p.min_stock)} · ${p.supplier || ''}`
+      `${p.label} · stock ${p.stock} (mín ${p.min_stock}) · pedir ~${Math.max(p.min_stock * 2 - p.stock, p.min_stock)} · ${p.supplier || ''}`
     ).join('\n');
     navigator.clipboard?.writeText(text).then(() => toast('Lista copiada al portapapeles'));
   };
@@ -104,6 +106,7 @@ export default function Inventory() {
             <input className="input" ref={scanRef} value={q} onChange={e => setQ(e.target.value)} onKeyDown={onScan}
               placeholder={isAdmin() ? 'Escanea para dar entrada o busca…' : 'Escanea o busca por nombre…'} />
           </div>
+          <CameraButton onClick={() => setCamera(true)} />
           <button type="button" className={`chip ${!lowOnly ? 'on' : ''}`} onClick={() => setLowOnly(false)}>Todos</button>
           <button type="button" className={`chip ${lowOnly ? 'on' : ''}`} onClick={() => setLowOnly(true)}>
             <AlertTriangle size={14} style={{ marginRight: 4 }} /> Por agotarse
@@ -130,8 +133,8 @@ export default function Inventory() {
         <table className="table">
           <thead>
             <tr>
-              <th>SKU</th>
               <th>Producto</th>
+              <th>Código de barras</th>
               <th>Categoría</th>
               <th>Proveedor</th>
               <th>Stock</th>
@@ -143,8 +146,8 @@ export default function Inventory() {
           <tbody>
             {list.map(p => (
               <tr key={p.id}>
-                <td><code>{p.sku}</code></td>
                 <td><b>{p.name}</b>{p.size && <div className="muted small">{p.size}</div>}</td>
+                <td>{p.barcode ? <code>{p.barcode}</code> : <span className="badge gold">Sin código</span>}</td>
                 <td>{p.category}</td>
                 <td>{p.supplier || '—'}</td>
                 <td>{p.stock}</td>
@@ -170,9 +173,22 @@ export default function Inventory() {
         )}
       </div>
 
+      {camera && (
+        <CameraScanner
+          onClose={() => setCamera(false)}
+          onCode={code => {
+            const p = findByCode(products.filter(x => x.active), code);
+            setCamera(false);
+            if (!p) toast(`«${code}» no está registrado`, 'err');
+            else if (isAdmin()) openMove(p, 'entrada');
+            else { setLowOnly(false); setQ(code); }
+          }}
+        />
+      )}
+
       {move && (
         <Modal title={move.kind === 'entrada' ? 'Entrada de mercancía' : 'Ajustar stock'} onClose={() => !busy && setMove(null)}>
-          <p style={{ marginTop: 0 }}><b>{move.p.label}</b> <span className="muted">· {move.p.sku} · hay {move.p.stock}</span></p>
+          <p style={{ marginTop: 0 }}><b>{move.p.label}</b> <span className="muted">· hay {move.p.stock}</span></p>
           <div className="field">
             <label>{move.kind === 'entrada' ? 'Unidades que llegaron' : 'Unidades que hay realmente'}</label>
             <input className="input" type="number" min={0} autoFocus value={move.qty} onChange={e => setMove(m => ({ ...m, qty: e.target.value }))} />

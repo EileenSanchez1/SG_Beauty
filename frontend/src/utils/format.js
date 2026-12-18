@@ -30,7 +30,7 @@ export const plain = s => String(s || '').normalize('NFD').replace(/[\u0300-\u03
 export const matchProduct = (p, q) => {
   const words = plain(q).split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const hay = plain([p.name, p.size, p.size?.replace(/\s+/g, ''), p.sku, p.barcode, p.supplier, p.category].join(' '));
+  const hay = plain([p.name, p.size, p.size?.replace(/\s+/g, ''), p.barcode, p.supplier, p.category].join(' '));
   return words.every(w => hay.includes(w));
 };
 
@@ -46,8 +46,7 @@ export const findByCode = (products, raw) => {
   if (!code) return undefined;
   const k = codeKey(code);
   return products.find(p => p.barcode === code)
-    || products.find(p => p.barcode && codeKey(p.barcode) === k)
-    || products.find(p => p.sku === code);
+    || products.find(p => p.barcode && codeKey(p.barcode) === k);
 };
 
 export const num = v => parseInt(String(v).replace(/[^\d-]/g, '')) || 0;
@@ -64,7 +63,7 @@ export const METHODS = {
 
 /** Métodos con recargo 8% sobre el neto (después de descuentos). */
 export const FINANCE_METHODS = ['addi', 'sistecredito'];
-export const FINANCE_RATE = 0.08;
+export const FINANCE_RATE = 8; // %
 
 
 export const KINDS = {

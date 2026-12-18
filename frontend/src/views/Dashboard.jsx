@@ -141,7 +141,7 @@ export default function Dashboard() {
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <b style={{ fontSize: 14 }}>{p.label}</b>
-                  <div className="small muted">{p.sku} · mín. {p.min_stock}</div>
+                  <div className="small muted">mín. {p.min_stock}</div>
                 </div>
                 <span className="badge red">{p.stock} und</span>
               </div>

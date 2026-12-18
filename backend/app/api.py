@@ -16,14 +16,14 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, Tabl
 
 from .db import get_db
 from .models import *
-from .catalog import (MAX_MONEY, MAX_QTY, MODES, analyze, barcode_variants, clean_barcode, find_by_code, full_name,
-                      next_sku, norm_size, product_label, read_rows, supplier_for, template_xlsx, text_key)
+from .catalog import (MAX_MONEY, MAX_QTY, MODES, analyze, analyze_categories, barcode_variants, categories_template,
+                      clean_barcode, find_by_code, full_name, next_category_code, next_sku, norm_size, product_label, read_rows, supplier_for, template_xlsx, text_key)
 from .security import current_user, admin_only, hash_password, verify_password, make_token
 
 router = APIRouter(prefix="/api")
 METHODS = ["efectivo", "nequi", "daviplata", "tarjeta", "qr", "addi", "sistecredito"]
 FINANCE_METHODS = {"addi", "sistecredito"}
-FINANCE_RATE = 0.08
+FINANCE_RATE = 8  # %
 MOVE_KINDS = ["cadena", "ahorro", "aseo", "gasto", "propina", "proveedor", "otro"]
 
 DEFAULT_SETTINGS = {
@@ -39,6 +39,11 @@ DEFAULT_SETTINGS = {
 # ───────────── helpers ─────────────
 def iso(d):
     return d.isoformat(timespec="seconds") if d else None
+
+
+def pct(amount: int, rate: float) -> int:
+    """Porcentaje en pesos; la mitad redondea hacia arriba, igual que en la pantalla de cobro."""
+    return int(amount * rate / 100 + 0.5)
 
 
 def get_settings(db):
@@ -74,7 +79,7 @@ def product_out(p: Product, admin: bool):
     d = dict(
         id=p.id, sku=p.sku, barcode=p.barcode, name=p.name, size=p.size, label=product_label(p), category_id=p.category_id,
         category=p.category.name if p.category else "", category_code=p.category.code if p.category else None,
-        emoji=p.category.emoji if p.category else "🛍️", origin=p.origin, supplier=sup_name,
+        origin=p.origin, supplier=sup_name,
         supplier_id=getattr(p, "supplier_id", None),
         price=p.price, stock=p.stock, min_stock=p.min_stock, image=p.image, active=p.active,
         low=p.stock <= p.min_stock,
@@ -92,7 +97,7 @@ def sale_out(s: Sale, admin: bool):
             it["unit_cost"] = i.unit_cost
         items.append(it)
     net = (s.subtotal or 0) - (s.discount or 0)
-    finance_fee = round(net * FINANCE_RATE) if s.method in FINANCE_METHODS else 0
+    finance_fee = pct(net, FINANCE_RATE) if s.method in FINANCE_METHODS else 0
     return dict(
         id=s.id, number=s.number, method=s.method, subtotal=s.subtotal, discount=s.discount,
         discount_reason=s.discount_reason, tax=s.tax, finance_fee=finance_fee, total=s.total, received=s.received,
@@ -247,27 +252,58 @@ def settings_put(d: dict, db: Session = Depends(get_db), _: User = Depends(admin
 
 # ───────────── categorías ─────────────
 class CategoryIn(BaseModel):
-    code: int = Field(ge=100, le=9999)
     name: str = Field(min_length=1, max_length=80)
-    emoji: str = Field("🛍️", max_length=8)
 
 
 def cat_out(c: Category):
-    return dict(id=c.id, code=c.code, name=c.name, emoji=c.emoji, next_sku=f"{c.code}-{c.next_seq:03d}")
+    return dict(id=c.id, code=c.code, name=c.name)
+
+
+def category_name(db: Session, name: str, cid: int | None = None) -> str:
+    name = name.strip()
+    if not name:
+        raise HTTPException(400, "Escribe el nombre de la categoría")
+    if any(c.id != cid and text_key(c.name) == text_key(name) for c in db.scalars(select(Category))):
+        raise HTTPException(400, f"Ya existe la categoría «{name}»")
+    return name
 
 
 @router.get("/categories")
 def categories(db: Session = Depends(get_db), _: User = Depends(current_user)):
-    return [cat_out(c) for c in db.scalars(select(Category).order_by(Category.code))]
+    return [cat_out(c) for c in db.scalars(select(Category).order_by(Category.name))]
 
 
 @router.post("/categories")
 def category_create(d: CategoryIn, db: Session = Depends(get_db), _: User = Depends(admin_only)):
-    if db.scalar(select(Category).where(Category.code == d.code)):
-        raise HTTPException(400, f"Ya existe la categoría {d.code}")
-    c = Category(code=d.code, name=d.name.strip(), emoji=d.emoji or "🛍️")
+    c = Category(code=next_category_code(set(db.scalars(select(Category.code)))), name=category_name(db, d.name))
     db.add(c); db.commit()
     return cat_out(c)
+
+
+@router.get("/categories/import/template.xlsx")
+def categories_import_template(_: User = Depends(admin_only)):
+    return _xlsx_response(categories_template(), "plantilla_categorias.xlsx")
+
+
+@router.post("/categories/import")
+def categories_import(file: UploadFile = File(...), dry_run: bool = Form(False),
+                      db: Session = Depends(get_db), me: User = Depends(admin_only)):
+    """Carga masiva de categorías. Las que ya existen no se duplican ni se cambian."""
+    data = file.file.read(2 * 1024 * 1024 + 1)
+    if len(data) > 2 * 1024 * 1024:
+        raise HTTPException(400, "El Excel no puede pesar más de 2 MB")
+    try:
+        items = analyze_categories(db, data)
+        new = [i for i in items if i["action"] == "crear"]
+        if not dry_run:
+            used = set(db.scalars(select(Category.code)))
+            db.add_all([Category(code=next_category_code(used), name=i["name"]) for i in new])
+            log_audit(db, me, "categories_import", "category", None, f"{len(new)} categorías cargadas")
+            db.commit()
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    n = {a: sum(i["action"] == a for i in items) for a in ("crear", "omitir", "error")}
+    return dict(dry_run=dry_run, counts=n, rows=items)
 
 
 @router.put("/categories/{cid}")
@@ -275,7 +311,7 @@ def category_update(cid: int, d: CategoryIn, db: Session = Depends(get_db), _: U
     c = db.get(Category, cid)
     if not c:
         raise HTTPException(404, "No existe")
-    c.name, c.emoji = d.name.strip(), d.emoji or c.emoji  # el código no cambia (ya hay SKUs creados)
+    c.name = category_name(db, d.name, cid)
     db.commit()
     return cat_out(c)
 
@@ -300,14 +336,14 @@ class ProductIn(BaseModel):
 @router.get("/products")
 def products(q: str = "", category_id: int | None = None, low: bool = False, all: bool = False,
              db: Session = Depends(get_db), u: User = Depends(current_user)):
-    stmt = select(Product).options(joinedload(Product.category), joinedload(Product.supplier_rel)).order_by(Product.sku)
+    stmt = select(Product).options(joinedload(Product.category), joinedload(Product.supplier_rel)).order_by(Product.name, Product.id)
     if not (all and u.role == "admin"):
         stmt = stmt.where(Product.active == True)  # noqa
     if category_id:
         stmt = stmt.where(Product.category_id == category_id)
     if q:
         like = f"%{q.lower()}%"
-        stmt = stmt.where(func.lower(Product.name).like(like) | func.lower(Product.sku).like(like)
+        stmt = stmt.where(func.lower(Product.name).like(like)
                           | func.lower(Product.size).like(like) | Product.barcode.in_(barcode_variants(q)))
     rows = db.scalars(stmt).unique().all()
     if low:
@@ -326,14 +362,14 @@ def check_product(db: Session, name: str, size: str, raw_barcode: str | None, pi
     if barcode:
         other = find_by_code(db, barcode, only_active=False)
         if other and other.id != pid:
-            raise HTTPException(400, f"Ese código ya lo tiene {other.sku} «{product_label(other)}»"
+            raise HTTPException(400, f"Ese código ya lo tiene «{product_label(other)}»"
                                      + ("" if other.active else " (inactivo)"))
     key = text_key(full_name(name, size))
     for p in db.scalars(select(Product).where(Product.active == True)):  # noqa
         if p.id == pid or text_key(product_label(p)) != key:
             continue
         if not (barcode and p.barcode):  # con códigos distintos sí pueden llamarse igual
-            raise HTTPException(400, f"Ya existe {p.sku} «{product_label(p)}». Si es otro tamaño, cambia el gramaje")
+            raise HTTPException(400, f"Ya existe «{product_label(p)}». Si es otro tamaño, cambia el gramaje")
     return barcode
 
 
@@ -358,7 +394,7 @@ def product_create(d: ProductIn, db: Session = Depends(get_db), me: User = Depen
                            supplier_id=d.supplier_id, note="Stock inicial", user_id=me.id)
         db.add(entry); db.flush()
         log_stock(db, p, d.stock, "entrada", me, ref_type="entry", ref_id=entry.id, note="Stock inicial")
-    log_audit(db, me, "product_create", "product", p.id, f"{p.sku} {product_label(p)}")
+    log_audit(db, me, "product_create", "product", p.id, product_label(p))
     db.commit()
     return product_out(db.get(Product, p.id), True)
 
@@ -392,7 +428,7 @@ def product_update(pid: int, d: ProductIn, db: Session = Depends(get_db), me: Us
     p.category_id = cat.id
     if d.image is not None:
         p.image = d.image or None
-    log_audit(db, me, "product_update", "product", p.id, p.sku)
+    log_audit(db, me, "product_update", "product", p.id, product_label(p))
     db.commit()
     p = db.scalars(select(Product).options(joinedload(Product.category), joinedload(Product.supplier_rel)).where(Product.id == pid)).unique().first()
     return product_out(p, True)
@@ -410,14 +446,14 @@ def product_set_active(pid: int, d: ActiveIn, db: Session = Depends(get_db), me:
     if d.active and not p.active:
         check_product(db, p.name, p.size, p.barcode, pid)
     p.active = d.active
-    log_audit(db, me, "product_activate" if d.active else "product_deactivate", "product", p.id, f"{p.sku} {product_label(p)}")
+    log_audit(db, me, "product_activate" if d.active else "product_deactivate", "product", p.id, product_label(p))
     db.commit()
     return product_out(p, True)
 
 
 @router.get("/products/code/{code:path}")
 def product_by_code(code: str, db: Session = Depends(get_db), u: User = Depends(current_user)):
-    """Lo que usa el lector: código de barras de fábrica (o SKU interno)."""
+    """Lo que usa el lector: código de barras de fábrica ."""
     p = find_by_code(db, code)
     if not p:
         raise HTTPException(404, "Código no encontrado")
@@ -474,6 +510,7 @@ def products_import(
     category_id: int | None = Form(None),
     min_stock: int = Form(5, ge=0, le=MAX_QTY),
     mode: str = Form("omitir"),
+    create_categories: bool = Form(False),
     dry_run: bool = Form(False),
     db: Session = Depends(get_db),
     me: User = Depends(admin_only),
@@ -489,12 +526,16 @@ def products_import(
     if len(data) > 8 * 1024 * 1024:
         raise HTTPException(400, "El Excel no puede pesar más de 8 MB")
     try:
-        items = analyze(db, read_rows(data), cat, min_stock, mode)
+        items = analyze(db, read_rows(data), cat, min_stock, mode, create_categories)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
+    new_categories = sorted({i["category"].name for i in items if _needs_category(i) and i["category"].id is None})
     if not dry_run:
-        _apply_import(db, items, me, file.filename or "Excel")
+        try:
+            _apply_import(db, items, me, file.filename or "Excel")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
 
     n = {a: sum(i["action"] == a for i in items) for a in ("crear", "sumar", "actualizar", "omitir", "error")}
     valid = [i for i in items if i["action"] != "error"]
@@ -511,17 +552,28 @@ def products_import(
     return dict(
         dry_run=dry_run, ok=done, counts=n, message=" · ".join(parts),
         with_code=sum(bool(i["barcode"]) for i in valid), without_code=sum(not i["barcode"] for i in valid),
-        low_count=len(low), low=low[:50],
+        low_count=len(low), low=low[:50], new_categories=new_categories,
         rows=[dict(row=i["row"], barcode=i["barcode"], name=i["name"], size=i["size"],
                    category=i["category"].name if i["category"] else "", price=i["price"], stock=i["stock"],
                    action=i["action"], messages=i["messages"]) for i in items],
     )
 
 
+def _needs_category(i: dict) -> bool:
+    return i["action"] == "crear" or (i["action"] == "actualizar" and i["_cat_given"])
+
+
 def _apply_import(db: Session, items: list[dict], me: User, filename: str):
     taken = set(db.scalars(select(Product.sku)))
     suppliers: dict[str, Supplier] = {}
     entries = []
+    codes = set(db.scalars(select(Category.code)))
+    for i in items:
+        c = i["category"]
+        if _needs_category(i) and c.code is None:
+            c.code = next_category_code(codes)
+            db.add(c)
+    db.flush()
     for i in items:
         if i["action"] in ("error", "omitir"):
             continue
@@ -538,6 +590,8 @@ def _apply_import(db: Session, items: list[dict], me: User, filename: str):
                 p.barcode, p.origin = i["barcode"], "fabrica"
             if i["action"] == "actualizar":
                 p.name = i["name"]
+                if i["_cat_given"]:
+                    p.category_id = i["category"].id
             if i["size"] and (i["action"] == "actualizar" or not p.size):
                 p.size = i["size"]
             if i["cost"] is not None:
@@ -590,7 +644,7 @@ def inv_entry(d: EntryIn, db: Session = Depends(get_db), me: User = Depends(admi
     db.add(entry)
     db.flush()
     log_stock(db, p, d.qty, "entrada", me, ref_type="entry", ref_id=entry.id, note=d.note or "Entrada de mercancía")
-    log_audit(db, me, "inventory_entry", "product", p.id, f"+{d.qty} {p.sku} {product_label(p)}")
+    log_audit(db, me, "inventory_entry", "product", p.id, f"+{d.qty} {product_label(p)}")
     db.commit()
     return product_out(p, True)
 
@@ -602,7 +656,7 @@ def inv_adjust(d: AdjustIn, db: Session = Depends(get_db), me: User = Depends(ad
         raise HTTPException(404, "Producto no existe")
     diff = d.new_stock - p.stock
     log_stock(db, p, diff, "ajuste", me, ref_type="adjust", note=d.note or "Ajuste de inventario")
-    log_audit(db, me, "inventory_adjust", "product", p.id, f"{p.sku}: diff {diff} -> stock {p.stock}. {d.note}")
+    log_audit(db, me, "inventory_adjust", "product", p.id, f"{product_label(p)}: diff {diff} -> stock {p.stock}. {d.note}")
     db.commit()
     return product_out(p, True)
 
@@ -727,6 +781,7 @@ class SaleIn(BaseModel):
     discount: int = Field(0, ge=0)
     discount_reason: str = Field("", max_length=150)
     received: int | None = Field(0, ge=0)
+    expected_total: int | None = None  # total que vio la vendedora
     customer_name: str = Field("", max_length=100)
     customer_phone: str = Field("", max_length=30)
 
@@ -762,10 +817,12 @@ def sale_create(d: SaleIn, db: Session = Depends(get_db), me: User = Depends(cur
         raise HTTPException(400, "Escribe el motivo del descuento")
     net = subtotal - d.discount
     rate = float(settings.get("tax_rate") or 0)
-    vat = round(net * rate / 100)
-    finance = round(net * FINANCE_RATE) if d.method in FINANCE_METHODS else 0
+    vat = pct(net, rate)
+    finance = pct(net, FINANCE_RATE) if d.method in FINANCE_METHODS else 0
     tax = vat + finance
     total = net + tax
+    if d.expected_total is not None and d.expected_total != total:
+        raise HTTPException(409, "Cambió un precio o el impuesto mientras armabas la venta. Revisa el nuevo total antes de cobrar")
     if d.method == "efectivo" and d.received and d.received < total:
         raise HTTPException(400, "El dinero recibido es menor al total")
     last = db.scalar(select(func.max(Sale.number))) or 0
@@ -1073,16 +1130,16 @@ def report_pdf(
 
     # Top productos
     story.append(Paragraph("Productos más vendidos", styles["Heading3"]))
-    top_rows = [["SKU", "Producto", "Unidades", "Total", "Ganancia"]]
+    top_rows = [["Producto", "Unidades", "Total", "Ganancia"]]
     for p in data["top"][:12]:
         top_rows.append([
-            p.get("sku", ""), Paragraph(escape(p.get("name", "")), styles["Small"]),
+            Paragraph(escape(p.get("name", "")), styles["Small"]),
             str(p.get("qty", 0)), _money_pdf(p.get("total") or p.get("sales")),
             _money_pdf(p.get("profit")),
         ])
     if len(top_rows) == 1:
-        top_rows.append(["—", "Sin ventas en el periodo", "0", "$0", "$0"])
-    tt = Table(top_rows, colWidths=[28 * mm, 70 * mm, 22 * mm, 30 * mm, 30 * mm])
+        top_rows.append(["Sin ventas en el periodo", "0", "$0", "$0"])
+    tt = Table(top_rows, colWidths=[98 * mm, 22 * mm, 30 * mm, 30 * mm])
     tt.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#fce4ec")),
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
@@ -1090,7 +1147,7 @@ def report_pdf(
         ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#f0c0d0")),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
         ("TOPPADDING", (0, 0), (-1, -1), 3),
-        ("ALIGN", (2, 1), (-1, -1), "RIGHT"),
+        ("ALIGN", (1, 1), (-1, -1), "RIGHT"),
     ]))
     story.append(tt)
     story.append(Spacer(1, 12))
@@ -1347,16 +1404,16 @@ def export_inventory_xlsx(db: Session = Depends(get_db), _: User = Depends(admin
     from openpyxl import Workbook
     rows = db.scalars(
         select(Product).options(joinedload(Product.category), joinedload(Product.supplier_rel))
-        .order_by(Product.sku)
+        .order_by(Product.name, Product.id)
     ).unique().all()
     wb = Workbook()
     ws = wb.active
     ws.title = "Inventario"
-    ws.append(["SKU", "Código de barras", "Producto", "Gramaje", "Categoría", "Proveedor", "Stock", "Mínimo", "Costo",
+    ws.append(["Código de barras", "Producto", "Gramaje", "Categoría", "Proveedor", "Stock", "Mínimo", "Costo",
                "Precio", "Estado", "Activo"])
     for p in rows:
         sup = p.supplier_rel.name if p.supplier_rel else p.supplier
-        ws.append([p.sku, p.barcode or "", p.name, p.size, p.category.name if p.category else "", sup, p.stock, p.min_stock,
+        ws.append([p.barcode or "", p.name, p.size, p.category.name if p.category else "", sup, p.stock, p.min_stock,
                    p.cost, p.price, "Por surtir" if p.stock <= p.min_stock else "OK", "Sí" if p.active else "No"])
     return _xlsx_response(wb, "inventario.xlsx")
 
@@ -1366,19 +1423,19 @@ def export_order_xlsx(db: Session = Depends(get_db), _: User = Depends(admin_onl
     from openpyxl import Workbook
     rows = db.scalars(
         select(Product).options(joinedload(Product.category), joinedload(Product.supplier_rel))
-        .where(Product.active == True).order_by(Product.sku)  # noqa
+        .where(Product.active == True).order_by(Product.name, Product.id)  # noqa
     ).unique().all()
     wb = Workbook()
     ws = wb.active
     ws.title = "Pedido proveedores"
-    ws.append(["SKU", "Código de barras", "Producto", "Gramaje", "Proveedor", "Stock", "Mínimo", "Pedir sugerido", "Tel. proveedor"])
+    ws.append(["Código de barras", "Producto", "Gramaje", "Proveedor", "Stock", "Mínimo", "Pedir sugerido", "Tel. proveedor"])
     for p in rows:
         if p.stock > p.min_stock:
             continue
         suggested = max(p.min_stock * 2 - p.stock, p.min_stock or 1)
         sup = p.supplier_rel.name if p.supplier_rel else p.supplier
         phone = p.supplier_rel.phone if p.supplier_rel else ""
-        ws.append([p.sku, p.barcode or "", p.name, p.size, sup, p.stock, p.min_stock, suggested, phone])
+        ws.append([p.barcode or "", p.name, p.size, sup, p.stock, p.min_stock, suggested, phone])
     return _xlsx_response(wb, "pedido_proveedores.xlsx")
 
 
@@ -1394,7 +1451,7 @@ def backup_json(db: Session = Depends(get_db), me: User = Depends(admin_only)):
         "exported_at": iso(now()),
         "by": me.username,
         "settings": settings,
-        "categories": [dict(id=c.id, code=c.code, name=c.name, emoji=c.emoji) for c in cats],
+        "categories": [dict(id=c.id, code=c.code, name=c.name) for c in cats],
         "suppliers": [supplier_out(s) for s in suppliers],
         "products": [product_out(p, True) for p in products],
         "users": [dict(id=u.id, username=u.username, full_name=u.full_name, role=u.role, active=u.active) for u in users],
@@ -1419,7 +1476,7 @@ def low_stock_whatsapp(db: Session = Depends(get_db), me: User = Depends(current
         return dict(phone=phone, message="", url="", count=0)
     lines = [f"*Alerta stock bajo – {settings.get('business_name', 'Local')}*", f"{len(lows)} producto(s):", ""]
     for p in lows[:30]:
-        lines.append(f"• {p.sku} {product_label(p)}: {p.stock} (mín {p.min_stock})")
+        lines.append(f"• {product_label(p)}: {p.stock} (mín {p.min_stock})")
     msg = "\n".join(lines)
     pnorm = "".join(c for c in phone if c.isdigit())
     if len(pnorm) == 10:

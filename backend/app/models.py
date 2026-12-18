@@ -45,7 +45,7 @@ class Category(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     code: Mapped[int] = mapped_column(Integer, unique=True)  # 100, 200, 300...
     name: Mapped[str] = mapped_column(String(80))
-    emoji: Mapped[str] = mapped_column(String(8), default="🛍️")
+    emoji: Mapped[str] = mapped_column(String(8), default="")  # ya no se usa; se conserva por las bases existentes
     next_seq: Mapped[int] = mapped_column(Integer, default=1)
     products = relationship("Product", back_populates="category")
 

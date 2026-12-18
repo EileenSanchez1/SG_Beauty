@@ -160,7 +160,6 @@ export default function Reports() {
               <table className="table">
                 <thead>
                   <tr>
-                    <th>SKU</th>
                     <th>Producto</th>
                     <th>Unidades</th>
                     <th>Total vendido</th>
@@ -170,7 +169,6 @@ export default function Reports() {
                 <tbody>
                   {top.map(p => (
                     <tr key={p.sku}>
-                      <td><code>{p.sku}</code></td>
                       <td>{p.name}</td>
                       <td>{p.qty}</td>
                       <td>{money(p.total ?? p.sales)}</td>

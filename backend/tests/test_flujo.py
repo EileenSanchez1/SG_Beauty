@@ -112,6 +112,41 @@ def test_carga_lector_y_venta(c):
     assert lima["name"] == "Lima de uñas" and lima["stock"] == 25 and lima["price"] == 2000
 
 
+def test_categorias(c):
+    r = c.post("/api/categories", json=dict(name="Maquillaje"))
+    assert r.status_code == 200 and "next_sku" not in r.json()
+    assert c.post("/api/categories", json=dict(name="maquillaje ")).status_code == 400
+    assert c.put(f"/api/categories/{r.json()['id']}", json=dict(name="Maquillaje y Rostro")).json()["name"] == "Maquillaje y Rostro"
+
+
+def test_categorias_masivas(c):
+    data = xlsx(("Esmaltes Semi Ojo Gato",), ("Pestañas",), ("esmaltes y uñas",), ("pestanas",),
+                ("Esmalte Semi Ojo Gato",), (123,), head=("Categoría",))
+    send = lambda d, **f: c.post("/api/categories/import", files={"file": ("c.xlsx", d)}, data=f)
+    before = len(c.get("/api/categories").json())
+    r = send(data, dry_run="true").json()
+    assert [x["action"] for x in r["rows"]] == ["crear", "crear", "omitir", "omitir", "crear", "error"], r
+    assert "Se parece" in r["rows"][4]["messages"][0]
+    assert len(c.get("/api/categories").json()) == before
+    assert send(data).json()["counts"]["crear"] == 3
+    assert len(c.get("/api/categories").json()) == before + 3
+    assert send(data).json()["counts"]["crear"] == 0
+    assert send(xlsx(("Uno a",), head=("Pelucas",))).json()["counts"]["crear"] == 2      # sin títulos
+    # al importar productos también se crean las que falten, solo si se pide y solo las de filas buenas
+    p = xlsx(("", "Gel X", "15 ml", "Geles UV", "", 1, 2000, 1, 1), ("", "Gel Y", "15 ml", "geles uv", "", 1, 2000, 1, 1),
+             ("", "Gel Z", "", "Otra Nueva", "", 1, None, 1, 1))
+    assert imp(c, p).json()["counts"]["error"] == 3
+    r = imp(c, p, create_categories="true", dry_run="true").json()
+    assert r["new_categories"] == ["Geles UV"] and r["counts"]["crear"] == 2
+    assert "Geles UV" not in [x["name"] for x in c.get("/api/categories").json()]
+    assert imp(c, p, create_categories="true").json()["ok"] == 2
+    names = [x["name"] for x in c.get("/api/categories").json()]
+    assert names.count("Geles UV") == 1 and "Otra Nueva" not in names
+    r = imp(c, xlsx(("", "Gel X", "15 ml", "Pestañas", "", 1, 3000, 9, 1)), mode="actualizar", create_categories="true").json()
+    g = c.get("/api/products?q=Gel X").json()[0]
+    assert (g["category"], g["price"], g["stock"]) == ("Pestañas", 3000, 1)
+
+
 def test_producto_manual(c):
     cat = c.get("/api/categories").json()[0]["id"]
     new = lambda **k: c.post("/api/products", json=dict(category_id=cat, price=5000, stock=3) | k)

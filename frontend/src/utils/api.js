@@ -34,7 +34,9 @@ export async function api(path, { method = 'GET', body, form } = {}) {
     throw new Error('Sesión vencida, vuelve a entrar');
   }
   if (!res.ok) {
-    throw new Error(typeof data.detail === 'string' ? data.detail : 'Revisa los datos ingresados');
+    const err = new Error(typeof data.detail === 'string' ? data.detail : 'Revisa los datos ingresados');
+    err.status = res.status;
+    throw err;
   }
   return data;
 }

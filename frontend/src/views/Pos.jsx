@@ -5,18 +5,20 @@ import { api } from '../utils/api';
 import { money, METHODS, FINANCE_METHODS, FINANCE_RATE, findByCode, matchProduct } from '../utils/format';
 import { Sparkles, ShoppingCart, ShoppingBag } from '../utils/icons';
 import Modal from '../components/Modal';
+import CameraScanner, { CameraButton } from '../components/CameraScanner';
 
 const REASONS = ['Cliente lista 5%', 'Promoción', 'Ajuste', 'Otro'];
 const PAGE = 60;
 
 export default function Pos() {
-  const { cash, categories, settings, toast, fail, isAdmin } = useApp();
+  const { cash, categories, settings, setSettings, toast, fail, isAdmin } = useApp();
   const [products, setProducts] = useState([]);
   const [cart, setCart] = useState(new Map());
   const [cat, setCat] = useState(0);
   const [q, setQ] = useState('');
   const [showPay, setShowPay] = useState(false);
   const [paying, setPaying] = useState(false);
+  const [camera, setCamera] = useState(false);
   const [missing, setMissing] = useState('');   // último código leído que no está registrado
   const [limit, setLimit] = useState(PAGE);
   const cartRef = useRef(cart);
@@ -37,7 +39,7 @@ export default function Pos() {
 
   // El lector escribe como un teclado: si el cursor no está en un campo, lo mandamos al buscador
   useEffect(() => {
-    if (showPay) return;
+    if (showPay || camera) return;
     const onKey = e => {
       if (e.ctrlKey || e.altKey || e.metaKey || e.key.length !== 1 || e.key === ' ') return;
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)) return;
@@ -45,20 +47,20 @@ export default function Pos() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [showPay]);
+  }, [showPay, camera]);
 
   const canOversell = isAdmin() && settings.allow_negative_stock === '1';
 
   const add = useCallback((p) => {
     if (!cash) {
       toast('La caja está cerrada', 'err');
-      return;
+      return false;
     }
     const qty = (cartRef.current.get(p.id)?.qty || 0) + 1;
     if (qty > p.stock && !canOversell) {
       toast(p.stock > 0 ? `Solo hay ${p.stock} unidades de ${p.label}` : `${p.label} está agotado`, 'err');
       focusScan();
-      return;
+      return false;
     }
     const next = new Map(cartRef.current);
     next.set(p.id, { p, qty });
@@ -66,6 +68,7 @@ export default function Pos() {
     setCart(next);
     setMissing('');
     focusScan();
+    return true;
   }, [cash, toast, canOversell]);
 
   const dq = useDeferredValue(q); // filtrar no frena la escritura del lector
@@ -80,8 +83,32 @@ export default function Pos() {
   const disc = Math.min(Number(payData.discount) || 0, sub);
   const net = sub - disc;
   const tax = Math.round(net * rate / 100);
-  const finance = FINANCE_METHODS.includes(payData.method) ? Math.round(net * FINANCE_RATE) : 0;
+  const finance = FINANCE_METHODS.includes(payData.method) ? Math.round(net * FINANCE_RATE / 100) : 0;
   const total = net + tax + finance;
+
+  /** Busca el código en lo ya cargado y, si no está, en el servidor. Devuelve el producto o null. */
+  const addByCode = async code => {
+    const known = findByCode(products, code);
+    if (known) return add(known) ? known : null;
+    try {
+      // Puede ser un producto que acaban de registrar desde otro equipo
+      const fresh = await api(`/products/code/${encodeURIComponent(code)}`);
+      setProducts(list => [...list.filter(x => x.id !== fresh.id), fresh]);
+      return add(fresh) ? fresh : null;
+    } catch (err) {
+      if (err.status === 404) setMissing(code);
+      else fail(err);
+      return null;
+    }
+  };
+
+  const onCamera = async code => {
+    setMissing('');
+    const p = await addByCode(code);
+    return p
+      ? { ok: true, text: `${p.label} · ${money(p.price)} · van ${cartRef.current.get(p.id)?.qty}` }
+      : { ok: false, text: `No se agregó el código ${code}` };
+  };
 
   const onScanKey = async e => {
     if (e.key !== 'Enter' && e.key !== 'Tab') return; // hay lectores que terminan con Tab
@@ -97,15 +124,7 @@ export default function Pos() {
     }
     if (/^\d{6,}$/.test(code)) {
       setQ(''); // deja el campo limpio para la siguiente lectura
-      try {
-        // Puede ser un producto que acaban de registrar desde otro equipo
-        const fresh = await api(`/products/code/${encodeURIComponent(code)}`);
-        setProducts(list => [...list.filter(x => x.id !== fresh.id), fresh]);
-        add(fresh);
-      } catch (err) {
-        if (err.message === 'Código no encontrado') setMissing(code);
-        else fail(err);
-      }
+      addByCode(code);
       return;
     }
     const hits = products.filter(x => matchProduct(x, code));
@@ -138,6 +157,7 @@ export default function Pos() {
         received: payData.method === 'efectivo'
           ? (Number(payData.received) > 0 ? Number(payData.received) : total)
           : total,
+        expected_total: total,
         customer_name: (payData.customer_name || '').trim(),
         customer_phone: (payData.customer_phone || '').trim(),
       };
@@ -183,6 +203,14 @@ export default function Pos() {
       }
     } catch (e) {
       fail(e);
+      // Precio, stock o impuesto cambiaron desde otro equipo: trae lo actual al carrito
+      try {
+        const [prods, sets] = await Promise.all([api('/products'), api('/settings')]);
+        const byId = new Map(prods.map(p => [p.id, p]));
+        setProducts(prods);
+        setSettings(sets);
+        setCart(prev => new Map([...prev].filter(([id]) => byId.has(id)).map(([id, l]) => [id, { ...l, p: byId.get(id) }])));
+      } catch (_) {}
     } finally {
       setPaying(false);
     }
@@ -211,6 +239,7 @@ export default function Pos() {
                 onKeyDown={onScanKey}
               />
             </div>
+            <CameraButton onClick={() => setCamera(true)} />
             <button className="btn ghost" onClick={() => { setQ(''); focusScan(); }} title="Limpiar">✕</button>
           </div>
           {missing && (
@@ -226,7 +255,7 @@ export default function Pos() {
             <button className={`chip ${!cat ? 'on' : ''}`} onClick={() => setCat(0)}><Sparkles size={14} strokeWidth={2} style={{marginRight:4}} /> Todo</button>
             {categories.map(c => (
               <button key={c.id} className={`chip ${cat === c.id ? 'on' : ''}`} onClick={() => setCat(c.id)}>
-                {c.emoji} {c.name}
+                {c.name}
               </button>
             ))}
           </div>
@@ -238,11 +267,10 @@ export default function Pos() {
                 onClick={() => add(p)}
                 disabled={p.stock <= 0 && !canOversell}
               >
-                <div className="thumb">{p.image ? <img src={p.image} alt="" /> : (p.emoji || <ShoppingBag size={20} strokeWidth={1.5} style={{color:'var(--plum-soft)'}} />)}</div>
+                <div className="thumb">{p.image ? <img src={p.image} alt="" /> : <ShoppingBag size={40} strokeWidth={1.5} style={{color:'var(--plum-soft)'}} />}</div>
                 <div className="info">
                   <b>{p.name}</b>
                   {p.size && <span className="badge">{p.size}</span>}
-                  <span className="muted small">{p.sku}</span>
                   <span className="price">{money(p.price)}</span>
                   <span className={`stock ${p.low ? 'red' : ''}`}>{p.stock} und</span>
                 </div>
@@ -308,6 +336,8 @@ export default function Pos() {
           </button>
         </div>
       </div>
+
+      {camera && <CameraScanner continuous onCode={onCamera} onClose={() => setCamera(false)} />}
 
       {showPay && (
         <Modal title="Cobrar venta" onClose={() => setShowPay(false)} wide>

@@ -7,7 +7,7 @@ from .models import *
 from .security import hash_password
 from .api import DEFAULT_SETTINGS
 
-CATEGORIES = [(100, "Esmaltes y Uñas", "💅"), (200, "Depilación y Cejas", "🌸"), (300, "Cabello y Capilar", "💇‍♀️")]
+CATEGORIES = [(100, "Esmaltes y Uñas"), (200, "Depilación y Cejas"), (300, "Cabello y Capilar")]
 
 # (cat, nombre, costo, precio, stock inicial, mínimo, proveedor)
 DEMO = [
@@ -42,8 +42,8 @@ def run(db: Session):
     if seller_pw:  # en producción, sin SELLER_PASSWORD, la vendedora se crea desde Usuarios y roles
         db.add(User(username="vendedor", full_name="Vendedora", role="vendedor", password_hash=hash_password(seller_pw)))
     cats = {}
-    for code, name, emoji in CATEGORIES:
-        c = Category(code=code, name=name, emoji=emoji)
+    for code, name in CATEGORIES:
+        c = Category(code=code, name=name)
         db.add(c); cats[code] = c
     db.flush()
     if os.getenv("SEED_DEMO", "0" if production else "1") == "1":

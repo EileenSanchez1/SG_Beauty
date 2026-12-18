@@ -41,7 +41,6 @@ No uses SQLite en el hosting: el disco se borra en cada despliegue. Las fotos se
 - El sistema no genera ni imprime códigos: guarda el que trae el empaque.
 - Un producto puede ir **con código** (se vende con el lector) o **sin código** (se busca por nombre).
 - El **gramaje** (250 g, 500 ml…) diferencia tamaños. Cada tamaño es un producto con su código, precio y stock.
-- El SKU (`100-001`) es solo una referencia interna.
 
 ## Carga masiva
 
@@ -52,8 +51,10 @@ No uses SQLite en el hosting: el disco se borra en cada despliegue. Las fotos se
 | Código de barras | No. Vacía = producto sin código |
 | Nombre | Sí |
 | Gramaje | No, pero necesaria si hay varios tamaños |
-| Categoría | Sí, en la fila o elegida al importar |
+| Categoría (nombre) | Sí, en la fila o elegida al importar. Las nuevas se crean solas |
 | Precio venta | Sí en productos nuevos |
 | Proveedor, Costo, Stock, Stock mínimo | No |
+
+Las categorías también se pueden cargar aparte: **Categorías → Importar Excel**.
 
 La columna de código debe estar en formato **Texto** (la plantilla ya viene así); si no, Excel puede dañar los números largos.

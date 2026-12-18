@@ -40,12 +40,11 @@ export default function Movements() {
       </div>
       <div className="card">
         <table className="table">
-          <thead><tr><th>Fecha</th><th>SKU</th><th>Producto</th><th>Tipo</th><th>Cant.</th><th>Stock tras</th><th>Usuario</th><th>Nota</th></tr></thead>
+          <thead><tr><th>Fecha</th><th>Producto</th><th>Tipo</th><th>Cant.</th><th>Stock tras</th><th>Usuario</th><th>Nota</th></tr></thead>
           <tbody>
             {rows.map(m => (
               <tr key={m.id}>
                 <td>{fdt(m.created_at)}</td>
-                <td><code>{m.sku}</code></td>
                 <td>{m.name}</td>
                 <td>{MOVE_KINDS[m.kind] || m.kind}</td>
                 <td style={{ color: m.qty < 0 ? 'var(--danger)' : 'inherit' }}>{m.qty > 0 ? `+${m.qty}` : m.qty}</td>

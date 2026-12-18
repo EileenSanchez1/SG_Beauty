@@ -5,6 +5,7 @@ import { api, download, getToken } from '../utils/api';
 import { money, matchProduct, findByCode } from '../utils/format';
 import Modal from '../components/Modal';
 import SearchSelect from '../components/SearchSelect';
+import CameraScanner, { CameraButton } from '../components/CameraScanner';
 import ImportProducts from './ImportProducts';
 import { Droplets, ShoppingBag, FileSpreadsheet } from '../utils/icons';
 
@@ -20,6 +21,7 @@ export default function Products() {
   const [products, setProducts] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
   const [q, setQ] = useState('');
+  const [camera, setCamera] = useState(false);
   const [codeFilter, setCodeFilter] = useState('');
   const [params, setParams] = useSearchParams();
   const [showInactive, setShowInactive] = useState(false);
@@ -186,7 +188,6 @@ export default function Products() {
           <thead>
             <tr>
               <th></th>
-              <th>SKU</th>
               <th>Nombre</th>
               <th>Gramaje</th>
               <th>Código de barras</th>
@@ -204,10 +205,9 @@ export default function Products() {
               <tr key={p.id} className={!p.active ? 'muted' : ''}>
                 <td>
                   <div className="thumb" style={{ width: 56, height: 56 }}>
-                    {p.image ? <img src={p.image} alt="" /> : (p.emoji || <ShoppingBag size={18} strokeWidth={1.5} style={{ color: 'var(--plum-soft)' }} />)}
+                    {p.image ? <img src={p.image} alt="" /> : <ShoppingBag size={18} strokeWidth={1.5} style={{ color: 'var(--plum-soft)' }} />}
                   </div>
                 </td>
-                <td><code>{p.sku}</code></td>
                 <td>
                   <b>{p.name}</b>
                   {p.low && p.active && <div><span className="badge red">Por surtir</span></div>}
@@ -241,7 +241,7 @@ export default function Products() {
       </div>
 
       {showForm && (
-        <Modal title={edit ? 'Editar producto' : 'Nuevo producto'} onClose={() => !busy && setShowForm(false)} wide>
+        <Modal title={edit ? 'Editar producto' : 'Nuevo producto'} onClose={() => !busy && !camera && setShowForm(false)} wide>
           <div className="grid g2">
             <div className="field" style={{ gridColumn: '1 / -1' }}>
               <label>Foto</label>
@@ -262,9 +262,12 @@ export default function Products() {
                 <button type="button" className={`chip ${!form.hasCode ? 'on' : ''}`} onClick={() => setForm(f => ({ ...f, hasCode: false }))}>Sin código</button>
               </div>
               {form.hasCode ? (
+                <div style={{ display: 'flex', gap: 8 }}>
                 <input className="input" autoFocus value={form.barcode} placeholder="Pasa el lector por el empaque o escribe el número"
                   onChange={e => setForm(f => ({ ...f, barcode: e.target.value }))}
                   onKeyDown={e => e.key === 'Enter' && nameRef.current?.focus()} />
+                <CameraButton onClick={() => setCamera(true)} />
+                </div>
               ) : (
                 <p className="muted small" style={{ margin: 0 }}>En el punto de venta se busca por nombre y gramaje.</p>
               )}
@@ -283,7 +286,7 @@ export default function Products() {
               value={form.category_id}
               onChange={id => setForm(f => ({ ...f, category_id: id }))}
               placeholder="Buscar categoría…"
-              getLabel={c => `${c.emoji || ''} ${c.code} — ${c.name}`}
+              getLabel={c => c.name}
             />
             <div className="field">
               <label>Precio venta</label>
@@ -314,7 +317,7 @@ export default function Products() {
           </div>
           {edit && (
             <p className="muted" style={{ fontSize: 13 }}>
-              Si cambias la <b>categoría</b>, el SKU se regenera (ej. 300-001). Para subir stock usa <b>Inventario → Entrada</b>.
+              Para subir stock usa <b>Inventario → Entrada</b>.
               Los proveedores se gestionan en el menú <b>Proveedores</b>.
             </p>
           )}
@@ -323,6 +326,10 @@ export default function Products() {
             <button className="btn primary" disabled={busy} onClick={save}>{busy ? 'Guardando…' : 'Guardar'}</button>
           </div>
         </Modal>
+      )}
+
+      {camera && (
+        <CameraScanner onClose={() => setCamera(false)} onCode={code => { setForm(f => ({ ...f, barcode: code })); setCamera(false); }} />
       )}
 
       {showImport && (

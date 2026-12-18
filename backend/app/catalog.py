@@ -3,6 +3,7 @@
 Los códigos de barras NO se generan aquí: se registran tal como vienen de fábrica
 (a mano, con el lector o desde el Excel). Un producto también puede no tener código.
 """
+import difflib
 import io
 import re
 import unicodedata
@@ -127,23 +128,18 @@ def bad_check_digit(code: str) -> bool:
 
 
 def find_by_code(db: Session, code: str, only_active=True) -> Product | None:
-    """Busca por código de barras (exacto y luego equivalentes) y por último por SKU."""
+    """Busca por código de barras (exacto y luego equivalentes: con o sin ceros a la izquierda)."""
     code = (code or "").strip()
     if not code:
         return None
     rows = db.scalars(select(Product).where(Product.barcode.in_(barcode_variants(code)))).all()
     if only_active:
         rows = [p for p in rows if p.active]
-    if rows:
-        return next((p for p in rows if p.barcode == code), rows[0])
-    stmt = select(Product).where(Product.sku == code)
-    if only_active:
-        stmt = stmt.where(Product.active == True)  # noqa
-    return db.scalar(stmt)
+    return next((p for p in rows if p.barcode == code), rows[0] if rows else None)
 
 
 def next_sku(db: Session, cat: Category, taken: set[str] | None = None) -> str:
-    """SKU interno (100-001). Es solo una referencia; no reemplaza el código de fábrica."""
+    """Referencia interna de la base de datos. No se muestra en pantalla ni se usa para buscar."""
     while True:
         sku = f"{cat.code}-{cat.next_seq:03d}"
         cat.next_seq += 1
@@ -152,6 +148,90 @@ def next_sku(db: Session, cat: Category, taken: set[str] | None = None) -> str:
             if taken is not None:
                 taken.add(sku)
             return sku
+
+
+# ───────────── categorías ─────────────
+def next_category_code(used: set[int]) -> int:
+    """Número interno único de la categoría (no se muestra)."""
+    code = next((n for n in [*range(100, 10000, 100), *range(101, 10000)] if n not in used), None)
+    if code is None:
+        raise ValueError("Hay demasiadas categorías")
+    used.add(code)
+    return code
+
+
+def check_new_category(name: str, known: list[str]) -> tuple[str | None, str | None]:
+    """(error, aviso) para una categoría que se va a crear desde Excel."""
+    if len(name) > 80:
+        return "El nombre de la categoría es muy largo (máximo 80 letras)", None
+    if not re.search(r"[^\W\d_]", name):
+        return f"«{name}» no es un nombre de categoría", None
+    by_key = {text_key(k): k for k in known}
+    close = difflib.get_close_matches(text_key(name), by_key, n=1, cutoff=0.86)
+    return None, f"Se parece a «{by_key[close[0]]}»: revisa que no sea la misma" if close else None
+
+
+def analyze_categories(db: Session, data: bytes) -> list[dict]:
+    """Lee un Excel de categorías (una por fila; el título es opcional)."""
+    from openpyxl import load_workbook
+    try:
+        wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    except Exception:
+        raise ValueError("No pude abrir el archivo. Debe ser un Excel .xlsx")
+    ws = wb.worksheets[0]
+    ws.reset_dimensions()
+    known = {text_key(c.name): c.name for c in db.scalars(select(Category))}
+    seen: dict[str, int] = {}
+    col, out, started = 0, [], False
+    for n, row in enumerate(ws.iter_rows(values_only=True), 1):
+        if all(c is None or str(c).strip() == "" for c in row):
+            continue
+        if not started:
+            started = True
+            keys = [_header_key(c) for c in row]
+            head = next((h for h in ("categoria", "categorias", "nombre", "nombre de la categoria", "nombre categoria")
+                         if h in keys), None)
+            if head:
+                col = keys.index(head)
+                continue
+        value = row[col] if col < len(row) else None
+        name = re.sub(r"\s+", " ", str(value if value is not None else "")).strip()
+        item = dict(row=n, name=name, action="crear", messages=[])
+        out.append(item)
+        key = text_key(name)
+        if not name:
+            item.update(action="error", messages=["Falta el nombre"])
+        elif key in known:
+            item.update(action="omitir", messages=["Ya existe"])
+        elif key in seen:
+            item.update(action="omitir", messages=[f"Repetida (fila {seen[key]})"])
+        else:
+            error, note = check_new_category(name, [*known.values(), *(i["name"] for i in out[:-1] if i["action"] == "crear")])
+            if error:
+                item.update(action="error", messages=[error])
+            else:
+                seen[key] = n
+                item["messages"] = [note] if note else []
+        if len(out) > 1000:
+            raise ValueError("Máximo 1000 categorías por archivo")
+    if not out:
+        raise ValueError("El Excel no tiene categorías")
+    return out
+
+
+def categories_template():
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Categorías"
+    c = ws.cell(1, 1, "Categoría")
+    c.font = Font(bold=True, color="FFFFFF")
+    c.fill = PatternFill("solid", fgColor="D42F6D")
+    c.alignment = Alignment(horizontal="center", vertical="center")
+    ws.column_dimensions["A"].width = 40
+    ws.freeze_panes = "A2"
+    return wb
 
 
 # ───────────── lectura del Excel ─────────────
@@ -251,16 +331,17 @@ def _number(v, what: str, limit: int) -> int | None:
 MODES = ("omitir", "sumar", "actualizar")
 
 
-def analyze(db: Session, rows: list[dict], default_cat: Category | None, default_min: int, mode: str) -> list[dict]:
+def analyze(db: Session, rows: list[dict], default_cat: Category | None, default_min: int, mode: str,
+            create_categories: bool = False) -> list[dict]:
     """Revisa cada fila y decide qué se hará con ella, sin guardar nada."""
     products = db.scalars(select(Product)).all()
     by_code = {barcode_key(p.barcode): p for p in products if p.barcode}
-    by_sku = {p.sku: p for p in products}
     by_name: dict[str, list[Product]] = {}
     for p in products:
         by_name.setdefault(text_key(product_label(p)), []).append(p)
     cats = db.scalars(select(Category)).all()
     cat_index = {str(c.code): c for c in cats} | {text_key(c.name): c for c in cats}
+    new_cats: dict[str, tuple[Category | None, str | None, str | None]] = {}  # aún sin guardar
     seen_code: dict[str, int] = {}
     seen_name: dict[str, int] = {}
     seen_product: dict[int, int] = {}
@@ -301,13 +382,23 @@ def analyze(db: Session, rows: list[dict], default_cat: Category | None, default
         item["_cat_given"] = bool(cat_txt)
         item["category"] = cat_index.get(cat_txt) or cat_index.get(text_key(cat_txt)) if cat_txt else default_cat
         if cat_txt and not item["category"]:
-            errors.append(f"La categoría «{cat_txt}» no existe. Créala en Categorías o corrige el nombre")
+            if create_categories:
+                cat_name = re.sub(r"\s+", " ", cat_txt)
+                ck = text_key(cat_name)
+                if ck not in new_cats:
+                    bad, warn = check_new_category(cat_name, [c.name for c in cats] + [v[0].name for v in new_cats.values() if v[0]])
+                    new_cats[ck] = (None if bad else Category(name=cat_name, next_seq=1), bad, warn)
+                item["category"], bad, warn = new_cats[ck]
+                if bad:
+                    errors.append(bad)
+                else:
+                    notes.append("Categoría nueva" + (f". {warn}" if warn else ""))
+            else:
+                errors.append(f"La categoría «{cat_txt}» no existe. Créala en Categorías o corrige el nombre")
         item["supplier"] = re.sub(r"\s+", " ", str(r.get("supplier") or "")).strip()[:120]
 
         code, key = item["barcode"], text_key(full_name(name, item["size"]))
         if code:
-            if code in by_sku:
-                errors.append(f"El código {code} es el SKU interno de otro producto")
             ck = barcode_key(code)
             if ck in seen_code:
                 errors.append(f"Código repetido en el Excel (fila {seen_code[ck]})")
@@ -351,8 +442,7 @@ def analyze(db: Session, rows: list[dict], default_cat: Category | None, default
             item["action"] = "crear"
         else:
             item["action"] = mode
-            label = f"{existing.sku} {product_label(existing)}"
-            notes.insert(0, f"Ya existe: {label}")
+            notes.insert(0, f"Ya existe: {product_label(existing)}")
             if code and text_key(product_label(existing)) != key:
                 notes.append("Mismo código pero con otro nombre: verifica")
             if code and not existing.barcode:
@@ -409,12 +499,12 @@ def template_xlsx(categories: list[Category]):
     info.column_dimensions["B"].width = 90
     lines = [
         ("Cómo llenar la hoja Productos", ""),
-        ("Código de barras", "El número que trae el empaque. Párate en la celda y pásale el lector. "
+        ("Código de barras", "El número que sale debajo de las barras del empaque. Párate en la celda y pásale el lector. "
                              "Si el producto no tiene código, déjala vacía: se busca por nombre."),
         ("Nombre", "Obligatorio. Ej.: Shampoo Profesional"),
         ("Gramaje", "Ej.: 250 g, 500 ml, 1 L, 12 und. Diferencia el mismo producto en tamaños distintos: "
                     "cada tamaño va en su propia fila."),
-        ("Categoría", "Nombre o código. Si la dejas vacía se usa la categoría que elijas al importar."),
+        ("Categoría", "Elígela de la lista o escribe una nueva. Si la dejas vacía se usa la categoría que elijas al importar."),
         ("Proveedor", "Opcional. Si no existe, se crea."),
         ("Costo", "Lo que te cobra el proveedor. Opcional, pero sin él la ganancia sale inflada."),
         ("Precio venta", "Obligatorio para productos nuevos."),
@@ -423,7 +513,7 @@ def template_xlsx(categories: list[Category]):
         ("", ""),
         ("Categorías disponibles", ""),
     ]
-    for a, b in lines + [(c.code, c.name) for c in categories]:
+    for a, b in lines + [("", c.name) for c in categories]:
         info.append([a, b])
     for row in info.iter_rows():
         row[0].font = Font(bold=True, color="AD2057")

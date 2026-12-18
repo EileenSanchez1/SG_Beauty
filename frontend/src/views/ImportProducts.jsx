@@ -8,7 +8,7 @@ import SearchSelect from '../components/SearchSelect';
 const MODES = [
   ['omitir', 'No tocarlos', 'Solo se crean los productos nuevos.'],
   ['sumar', 'Sumar stock', 'Suma las unidades del Excel y actualiza costo y precio.'],
-  ['actualizar', 'Actualizar datos', 'Cambia nombre, gramaje, código, costo y precio. No toca el stock.'],
+  ['actualizar', 'Actualizar datos', 'Cambia nombre, gramaje, categoría, costo y precio, y pone el código si no tenía. No toca el stock.'],
 ];
 
 const ACTIONS = {
@@ -28,6 +28,7 @@ export default function ImportProducts({ onClose, onDone }) {
   const [cat, setCat] = useState('');
   const [min, setMin] = useState(5);
   const [mode, setMode] = useState('omitir');
+  const [newCats, setNewCats] = useState(true);
   const [review, setReview] = useState(null);
   const [only, setOnly] = useState('');
   const [busy, setBusy] = useState(false);
@@ -43,6 +44,7 @@ export default function ImportProducts({ onClose, onDone }) {
       if (cat) form.append('category_id', String(cat));
       form.append('min_stock', String(Math.max(0, parseInt(min) || 0)));
       form.append('mode', mode);
+      form.append('create_categories', String(newCats));
       form.append('dry_run', String(dryRun));
       const r = await api('/products/import', { method: 'POST', form });
       setReview(r);
@@ -80,7 +82,7 @@ export default function ImportProducts({ onClose, onDone }) {
               value={cat}
               onChange={change(setCat)}
               placeholder="Buscar categoría…"
-              getLabel={c => `${c.emoji || ''} ${c.code} — ${c.name}`}
+              getLabel={c => c.name}
             />
             <div className="field">
               <label>Stock mínimo si la fila no lo trae</label>
@@ -96,6 +98,10 @@ export default function ImportProducts({ onClose, onDone }) {
             </div>
             <span className="muted small">{MODES.find(m => m[0] === mode)[2]}</span>
           </div>
+          <label className="gap">
+            <input type="checkbox" checked={newCats} onChange={e => change(setNewCats)(e.target.checked)} />
+            Crear las categorías del Excel que todavía no existan
+          </label>
         </>
       )}
 
@@ -105,6 +111,12 @@ export default function ImportProducts({ onClose, onDone }) {
             <b>{saved ? 'Guardado: ' : 'Revisión: '}{review.message}</b>
             <span className="muted"> · {review.with_code} con código, {review.without_code} sin código</span>
           </p>
+          {review.new_categories.length > 0 && (
+            <div className="gap mb">
+              <span className="muted small">{saved ? 'Categorías creadas:' : 'Categorías que se crearán:'}</span>
+              {review.new_categories.map(c => <span key={c} className="badge gold">{c}</span>)}
+            </div>
+          )}
           <div className="chips mb">
             {[['', 'Todas', review.rows.length], ...Object.entries(ACTIONS).map(([k, [, n]]) => [k, n, review.counts[k]])]
               .filter(([k, , n]) => !k || n > 0)
