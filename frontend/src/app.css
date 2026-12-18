@@ -295,3 +295,6 @@ input[type=checkbox]{width:17px;height:17px;accent-color:var(--rose-500);cursor:
 }
 @media(min-width:861px) and (max-width:1200px){.shell{grid-template-columns:210px 1fr}.main{padding:20px 18px 50px}}
 @media(min-width:861px) and (max-width:1400px){.card:has(>table){padding:12px}td,th{padding-left:8px;padding-right:8px}}
+.paysum{background:var(--rose-50);border:1px solid var(--line);border-radius:14px;padding:12px 16px;margin-top:6px}
+.paysum>div{display:flex;justify-content:space-between;gap:12px;padding:4px 0}
+.paysum .tot{border-top:1.5px solid var(--rose-200);margin-top:6px;padding-top:9px;font-size:19px;color:var(--rose-600);font-weight:800}

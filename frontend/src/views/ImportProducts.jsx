@@ -22,10 +22,11 @@ const ACTIONS = {
 const MAX_ROWS = 300;
 
 /** Carga masiva: primero revisa el Excel y muestra qué va a pasar; solo guarda al confirmar. */
-export default function ImportProducts({ onClose, onDone, onOrganize }) {
+export default function ImportProducts({ suppliers = [], onClose, onDone, onOrganize }) {
   const { categories, toast, fail } = useApp();
   const [file, setFile] = useState(null);
   const [cat, setCat] = useState('');
+  const [sup, setSup] = useState('');
   const [min, setMin] = useState(5);
   const [mode, setMode] = useState('omitir');
   const [newCats, setNewCats] = useState(false);
@@ -42,6 +43,7 @@ export default function ImportProducts({ onClose, onDone, onOrganize }) {
       const form = new FormData();
       form.append('file', file);
       if (cat) form.append('category_id', String(cat));
+      if (sup) form.append('supplier_id', String(sup));
       form.append('min_stock', String(Math.max(0, parseInt(min) || 0)));
       form.append('mode', mode);
       form.append('create_categories', String(newCats));
@@ -84,6 +86,13 @@ export default function ImportProducts({ onClose, onDone, onOrganize }) {
               placeholder="Sin categoría"
               getLabel={c => c.name}
             />
+            <SearchSelect
+              label="Proveedor para las filas que no lo traen (opcional)"
+              options={suppliers}
+              value={sup}
+              onChange={change(setSup)}
+              placeholder="Sin proveedor"
+            />
             <div className="field">
               <label>Stock mínimo si la fila no lo trae</label>
               <input className="input" type="number" min={0} value={min} onChange={e => change(setMin)(e.target.value)} />
@@ -120,6 +129,9 @@ export default function ImportProducts({ onClose, onDone, onOrganize }) {
               {saved && <button type="button" className="btn sm" onClick={onOrganize}>Ponerles categoría</button>}
             </div>
           )}
+          {review.no_supplier > 0 && (
+            <p className="muted small"><b>{review.no_supplier}</b> sin proveedor. {saved ? 'Elígelo en la lista de productos.' : 'Puedes elegir uno arriba, o hacerlo después en la lista de productos.'}</p>
+          )}
           {review.new_categories.length > 0 && (
             <div className="gap mb">
               <span className="muted small">{saved ? 'Categorías creadas:' : 'Categorías que se crearán:'}</span>
@@ -136,7 +148,7 @@ export default function ImportProducts({ onClose, onDone, onOrganize }) {
           <div className="tablewrap" style={{ maxHeight: 320, overflow: 'auto' }}>
             <table className="table">
               <thead>
-                <tr><th>Fila</th><th>Código</th><th>Producto</th><th>Categoría</th><th>Precio</th><th>Stock</th><th>Resultado</th></tr>
+                <tr><th>Fila</th><th>Código</th><th>Producto</th><th>Categoría</th><th>Proveedor</th><th>Precio</th><th>Stock</th><th>Resultado</th></tr>
               </thead>
               <tbody>
                 {rows.slice(0, MAX_ROWS).map(r => (
@@ -145,6 +157,7 @@ export default function ImportProducts({ onClose, onDone, onOrganize }) {
                     <td>{r.barcode ? <code>{r.barcode}</code> : <span className="muted">Sin código</span>}</td>
                     <td><b>{r.name || '—'}</b>{r.size && <div className="muted small">{r.size}</div>}</td>
                     <td>{r.category || '—'}</td>
+                    <td>{r.supplier || <span className="muted">Sin proveedor</span>}</td>
                     <td>{r.price != null ? money(r.price) : '—'}</td>
                     <td>{r.stock}</td>
                     <td style={{ whiteSpace: 'normal' }}>

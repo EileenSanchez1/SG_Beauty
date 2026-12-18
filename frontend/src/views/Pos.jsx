@@ -2,12 +2,13 @@ import { useDeferredValue, useEffect, useMemo, useState, useRef, useCallback } f
 import { Link } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { api } from '../utils/api';
-import { money, METHODS, FINANCE_METHODS, FINANCE_RATE, findByCode, matchProduct } from '../utils/format';
+import { money, METHODS, surchargeRate, LIST_REASON, findByCode, matchProduct } from '../utils/format';
 import { Sparkles, ShoppingCart, ShoppingBag } from '../utils/icons';
 import Modal from '../components/Modal';
+import MoneyInput from '../components/MoneyInput';
 import CameraScanner, { CameraButton } from '../components/CameraScanner';
 
-const REASONS = ['Cliente lista 5%', 'Promoción', 'Ajuste', 'Otro'];
+const REASONS = ['Promoción', 'Ajuste', 'Otro'];
 const PAGE = 60;
 
 export default function Pos() {
@@ -23,7 +24,7 @@ export default function Pos() {
   const [limit, setLimit] = useState(PAGE);
   const cartRef = useRef(cart);
   cartRef.current = cart;
-  const [payData, setPayData] = useState({ method: 'efectivo', received: '', discount: 0, reason: '', customer_name: '', customer_phone: '' });
+  const [payData, setPayData] = useState({ method: 'efectivo', received: '', discount: '', reason: '', customer_name: '', customer_phone: '' });
   const scanRef = useRef(null);
   const rate = parseFloat(settings.tax_rate || 0);
 
@@ -89,10 +90,14 @@ export default function Pos() {
 
   const lines = [...cart.values()];
   const sub = lines.reduce((a, l) => a + l.qty * l.p.price, 0);
-  const disc = Math.min(Number(payData.discount) || 0, sub);
+  const listRate = parseFloat(settings.list_discount) || 0;
+  const isList = payData.reason === LIST_REASON;
+  // El descuento es uno solo, sobre toda la venta (no por producto)
+  const disc = isList ? Math.round(sub * listRate / 100) : payData.reason ? Math.min(Number(payData.discount) || 0, sub) : 0;
   const net = sub - disc;
   const tax = Math.round(net * rate / 100);
-  const finance = FINANCE_METHODS.includes(payData.method) ? Math.round(net * FINANCE_RATE / 100) : 0;
+  const feeRate = surchargeRate(settings, payData.method);
+  const finance = Math.round(net * feeRate / 100);
   const total = net + tax + finance;
 
   /** Busca el código en lo ya cargado y, si no está, en el servidor. Devuelve el producto o null. */
@@ -150,18 +155,20 @@ export default function Pos() {
   const doPay = async () => {
     if (!cash) return toast('La caja está cerrada', 'err');
     if (!lines.length || paying) return;
-    const discountCheck = Math.max(0, Number(payData.discount) || 0);
-    if (discountCheck > 0 && !(payData.reason || '').trim()) {
-      return toast('Si hay descuento, indica el motivo', 'err');
+    if (payData.reason && !isList && !(Number(payData.discount) > 0)) {
+      return toast('Escribe el valor del descuento o elige «Sin descuento»', 'err');
+    }
+    if (!isList && Number(payData.discount) > sub) return toast('El descuento no puede ser mayor que la venta', 'err');
+    if (payData.method === 'efectivo' && Number(payData.received) > 0 && Number(payData.received) < total) {
+      return toast(`Faltan ${money(total - Number(payData.received))}`, 'err');
     }
     setPaying(true);
     try {
-      const discountVal = Math.max(0, Math.min(Number(payData.discount) || 0, sub));
       const body = {
         items: lines.map(l => ({ product_id: l.p.id, qty: l.qty })),
         method: payData.method,
-        discount: discountVal,
-        discount_reason: discountVal > 0 ? (payData.reason || '') : '',
+        discount: disc,
+        discount_reason: disc > 0 ? payData.reason : '',
         // Nunca enviar null: el backend exige número (0 si no es efectivo)
         received: payData.method === 'efectivo'
           ? (Number(payData.received) > 0 ? Number(payData.received) : total)
@@ -179,7 +186,7 @@ export default function Pos() {
       }
       setCart(new Map());
       setShowPay(false);
-      setPayData({ method: 'efectivo', received: '', discount: 0, reason: '', customer_name: '', customer_phone: '' });
+      setPayData({ method: 'efectivo', received: '', discount: '', reason: '', customer_name: '', customer_phone: '' });
       // Refresh products stock
       const prods = await api('/products');
       setProducts(prods);
@@ -198,7 +205,7 @@ export default function Pos() {
             itemsTxt,
             '',
             sale.discount ? `Descuento: -${money(sale.discount)}${sale.discount_reason ? ` (${sale.discount_reason})` : ''}` : null,
-            sale.finance_fee ? `Recargo ${METHODS[sale.method]?.[1] || sale.method} 8%: +${money(sale.finance_fee)}` : null,
+            sale.finance_fee ? `Recargo ${METHODS[sale.method]?.[1] || sale.method} ${sale.finance_rate}%: +${money(sale.finance_fee)}` : null,
             `*TOTAL: ${money(sale.total)}*`,
             `Pago: ${METHODS[sale.method]?.[1] || sale.method}`,
             '',
@@ -364,22 +371,15 @@ export default function Pos() {
             <div className="chips">
               {Object.entries(METHODS).map(([k, [_, name]]) => (
                 <button key={k} type="button" className={`chip ${payData.method === k ? 'on' : ''}`} onClick={() => setPayData(d => ({ ...d, method: k }))}>
-                  {name}
+                  {name}{surchargeRate(settings, k) > 0 && ` +${surchargeRate(settings, k)}%`}
                 </button>
               ))}
             </div>
           </div>
-          {FINANCE_METHODS.includes(payData.method) && (
-            <p className="muted" style={{ fontSize: 13 }}>
-              <b>Recargo 8%</b> por {METHODS[payData.method]?.[1] || payData.method}: {money(finance)}
-              {disc > 0 ? ' (sobre el valor ya con descuento de lista).' : '.'}
-              {' '}Total a cobrar: <b>{money(total)}</b>
-            </p>
-          )}
           {payData.method === 'efectivo' && (
             <div className="field">
               <label>Recibido</label>
-              <input className="input" type="number" value={payData.received} onChange={e => setPayData(d => ({ ...d, received: e.target.value }))} placeholder={String(total)} />
+              <MoneyInput value={payData.received} onChange={v => setPayData(d => ({ ...d, received: v }))} placeholder={String(total)} />
               {Number(payData.received) > 0 && (
                 <p className="muted small" style={{ margin: 0 }}>
                   {Number(payData.received) >= total
@@ -390,16 +390,17 @@ export default function Pos() {
             </div>
           )}
           <div className="field">
-            <label>Descuento (opcional)</label>
-            <input className="input" type="number" value={payData.discount} onChange={e => setPayData(d => ({ ...d, discount: e.target.value }))} />
+            <label>Descuento a toda la venta</label>
+            <div className="chips">
+              {[['', 'Sin descuento'], ...(listRate > 0 ? [[LIST_REASON, `${LIST_REASON} −${listRate}%`]] : []), ...REASONS.map(r => [r, r])].map(([k, n]) => (
+                <button key={k} type="button" className={`chip ${payData.reason === k ? 'on' : ''}`} onClick={() => setPayData(d => ({ ...d, reason: k, discount: '' }))}>{n}</button>
+              ))}
+            </div>
           </div>
-          {Number(payData.discount) > 0 && (
+          {payData.reason && !isList && (
             <div className="field">
-              <label>Motivo del descuento</label>
-              <select className="input" value={payData.reason} onChange={e => setPayData(d => ({ ...d, reason: e.target.value }))}>
-                <option value="">Selecciona…</option>
-                {REASONS.map(r => <option key={r} value={r}>{r}</option>)}
-              </select>
+              <label>Valor que se descuenta del total</label>
+              <MoneyInput autoFocus value={payData.discount} placeholder="15000" onChange={v => setPayData(d => ({ ...d, discount: v }))} />
             </div>
           )}
           <div className="field">
@@ -409,6 +410,13 @@ export default function Pos() {
           <div className="field">
             <label>Celular (WhatsApp)</label>
             <input className="input" value={payData.customer_phone} onChange={e => setPayData(d => ({ ...d, customer_phone: e.target.value }))} placeholder="3001234567" />
+          </div>
+          <div className="paysum">
+            <div><span>Subtotal</span><b>{money(sub)}</b></div>
+            {disc > 0 && <div><span>Descuento{isList ? ` ${listRate}%` : ''} ({payData.reason})</span><b>−{money(disc)}</b></div>}
+            {tax > 0 && <div><span>Impuesto {rate}%</span><b>+{money(tax)}</b></div>}
+            {finance > 0 && <div><span>Recargo {METHODS[payData.method][1]} {feeRate}%</span><b>+{money(finance)}</b></div>}
+            <div className="tot"><span>Total a cobrar</span><b>{money(total)}</b></div>
           </div>
           <div className="foot">
             <button className="btn" onClick={() => setShowPay(false)}>Cancelar</button>

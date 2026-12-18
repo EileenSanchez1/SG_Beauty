@@ -4,6 +4,7 @@ import { api } from '../utils/api';
 import { money, METHODS, fdt } from '../utils/format';
 import { Calculator, Heart } from '../utils/icons';
 import Modal from '../components/Modal';
+import MoneyInput from '../components/MoneyInput';
 
 const KINDS = [
   ['cadena', 'Cadena / gasto operativo'],
@@ -191,11 +192,11 @@ export default function Close() {
             <div className="grid g2">
               <div className="field">
                 <label>Efectivo contado ahora</label>
-                <input className="input" type="number" value={counted} onChange={e => setCounted(e.target.value)} placeholder={String(expected)} />
+                <MoneyInput value={counted} onChange={setCounted} placeholder={String(expected)} />
               </div>
               <div className="field">
                 <label>Base que dejas para mañana</label>
-                <input className="input" type="number" value={nextBase} onChange={e => setNextBase(e.target.value)} placeholder="Ej. 80000" />
+                <MoneyInput value={nextBase} onChange={setNextBase} placeholder="Ej. 80000" />
               </div>
             </div>
             <div className="field">
@@ -270,7 +271,7 @@ export default function Close() {
           </div>
           <div className="field">
             <label>Monto</label>
-            <input className="input" type="number" value={moveForm.amount} onChange={e => setMoveForm(f => ({ ...f, amount: e.target.value }))} />
+            <MoneyInput value={moveForm.amount} onChange={v => setMoveForm(f => ({ ...f, amount: v }))} />
           </div>
           <div className="field">
             <label>Detalle</label>

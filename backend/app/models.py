@@ -158,7 +158,8 @@ class Sale(Base):
     subtotal: Mapped[int] = mapped_column(Integer, default=0)
     discount: Mapped[int] = mapped_column(Integer, default=0)
     discount_reason: Mapped[str] = mapped_column(String(150), default="")
-    tax: Mapped[int] = mapped_column(Integer, default=0)
+    tax: Mapped[int] = mapped_column(Integer, default=0)  # impuesto + recargo
+    surcharge: Mapped[int | None] = mapped_column(Integer, nullable=True)  # recargo por método de pago; None = venta antigua
     total: Mapped[int] = mapped_column(Integer, default=0)
     received: Mapped[int] = mapped_column(Integer, default=0)
     customer_name: Mapped[str] = mapped_column(String(100), default="")

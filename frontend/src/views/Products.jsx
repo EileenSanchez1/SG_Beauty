@@ -4,6 +4,7 @@ import { useApp } from '../context/AppContext';
 import { api, download, getToken } from '../utils/api';
 import { money, matchProduct, findByCode, parsePrice } from '../utils/format';
 import Modal from '../components/Modal';
+import MoneyInput from '../components/MoneyInput';
 import SearchSelect from '../components/SearchSelect';
 import CameraScanner, { CameraButton } from '../components/CameraScanner';
 import ImageCropper from '../components/ImageCropper';
@@ -27,6 +28,9 @@ export default function Products() {
   const [products, setProducts] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
   const [q, setQ] = useState('');
+  const [codeFor, setCodeFor] = useState(null);
+  const [newCode, setNewCode] = useState('');
+  const [codeCam, setCodeCam] = useState(false);
   const [camera, setCamera] = useState(false);
   const [catFilter, setCatFilter] = useState('');
   const [picked, setPicked] = useState(() => new Set());
@@ -99,6 +103,36 @@ export default function Products() {
       setPicked(new Set());
       load();
       loadCategories?.();
+    } catch (e) { fail(e); }
+  };
+
+  /** Pone el código a un producto que se subió sin él. En el celular abre la cámara de una vez. */
+  const askCode = p => {
+    setCodeFor(p);
+    setNewCode('');
+    setCodeCam(window.matchMedia('(hover:none)').matches);
+  };
+
+  const saveCode = async code => {
+    setCodeCam(false);
+    if (!code.trim()) return toast('Escribe o lee el código', 'err');
+    setNewCode(code);
+    try {
+      const up = await api(`/products/${codeFor.id}/barcode`, { method: 'POST', body: { barcode: code.trim() } });
+      setProducts(list => list.map(x => (x.id === up.id ? up : x)));
+      setCodeFor(null);
+      toast(`${up.label}: código ${up.barcode} guardado`, 'ok');
+      notifyProductsChanged();
+    } catch (e) { fail(e); }
+  };
+
+  const setSupplier = async (items, supplierId) => {
+    try {
+      const r = await api('/products/bulk/supplier', { method: 'POST', body: { ids: items.map(p => p.id), supplier_id: Number(supplierId) || null } });
+      toast(`${items.length === 1 ? items[0].label : `${r.updated} productos`} → ${r.supplier}`, 'ok');
+      setPicked(new Set());
+      load();
+      notifyProductsChanged();
     } catch (e) { fail(e); }
   };
 
@@ -290,6 +324,10 @@ export default function Products() {
               <option value="">Ponerles categoría…</option>
               {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
+            <select className="input" style={{ width: 'auto' }} value="" onChange={e => e.target.value && setSupplier(chosen, e.target.value)} aria-label="Proveedor para los seleccionados">
+              <option value="">Ponerles proveedor…</option>
+              {suppliers.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
             <button className="btn danger" onClick={() => remove(chosen)}>Eliminar</button>
             <button className="btn ghost" onClick={() => setPicked(new Set())}>Quitar selección</button>
           </div>
@@ -340,7 +378,11 @@ export default function Products() {
                   {p.low && p.active && <div><span className="badge red">Por surtir</span></div>}
                 </td>
                 <td>{p.size || '—'}</td>
-                <td>{p.barcode ? <code>{p.barcode}</code> : <span className="badge gold">Sin código</span>}</td>
+                <td>
+                  {p.barcode ? <code>{p.barcode}</code>
+                    : isAdmin() ? <button type="button" className="btn sm" onClick={() => askCode(p)}>+ Poner código</button>
+                      : <span className="badge gold">Sin código</span>}
+                </td>
                 <td>
                   {isAdmin() ? (
                     <select
@@ -353,7 +395,20 @@ export default function Products() {
                     </select>
                   ) : p.category}
                 </td>
-                <td>{p.supplier || '—'}</td>
+                <td>
+                  {isAdmin() ? (
+                    <select
+                      className={`input catsel ${!p.supplier ? 'todo' : ''}`}
+                      value={p.supplier_id || ''}
+                      aria-label={`Proveedor de ${p.label}`}
+                      onChange={e => setSupplier(picked.has(p.id) ? chosen : [p], e.target.value)}
+                    >
+                      <option value="">{p.supplier && !p.supplier_id ? p.supplier : 'Sin proveedor'}</option>
+                      {p.supplier_id && !suppliers.some(s => s.id === p.supplier_id) && <option value={p.supplier_id}>{p.supplier}</option>}
+                      {suppliers.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                    </select>
+                  ) : (p.supplier || '—')}
+                </td>
                 <td>{money(p.price)}</td>
                 {isAdmin() && <td>{p.cost != null ? money(p.cost) : '—'}</td>}
                 <td><span className={`badge ${p.low ? 'red' : ''}`}>{p.stock}</span></td>
@@ -431,25 +486,11 @@ export default function Products() {
             />
             <div className="field">
               <label>Precio venta</label>
-              <input
-                className="input"
-                type="text"
-                inputMode="numeric"
-                placeholder="Ej. 130000 o 130.000"
-                value={form.price}
-                onChange={e => setForm(f => ({ ...f, price: e.target.value }))}
-              />
+              <MoneyInput placeholder="130000" value={form.price} onChange={v => setForm(f => ({ ...f, price: v }))} />
             </div>
             <div className="field">
               <label>Precio proveedor (costo)</label>
-              <input
-                className="input"
-                type="text"
-                inputMode="numeric"
-                placeholder="Ej. 80000"
-                value={form.cost}
-                onChange={e => setForm(f => ({ ...f, cost: e.target.value }))}
-              />
+              <MoneyInput placeholder="80000" value={form.cost} onChange={v => setForm(f => ({ ...f, cost: v }))} />
             </div>
             <SearchSelect
               label="Proveedor"
@@ -487,8 +528,28 @@ export default function Products() {
         <CameraScanner onClose={() => setCamera(false)} onCode={code => { setForm(f => ({ ...f, barcode: code })); setCamera(false); }} />
       )}
 
+      {codeFor && !codeCam && (
+        <Modal title="Poner código de barras" onClose={() => setCodeFor(null)}>
+          <p style={{ marginTop: 0 }}><b>{codeFor.label}</b></p>
+          <div className="field">
+            <label>Código</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input className="input" autoFocus value={newCode} placeholder="Pasa el lector o escribe el número"
+                onChange={e => setNewCode(e.target.value)} onKeyDown={e => e.key === 'Enter' && saveCode(newCode)} />
+              <CameraButton onClick={() => setCodeCam(true)} />
+            </div>
+          </div>
+          <div className="foot">
+            <button className="btn" onClick={() => setCodeFor(null)}>Cancelar</button>
+            <button className="btn primary" onClick={() => saveCode(newCode)}>Guardar</button>
+          </div>
+        </Modal>
+      )}
+      {codeFor && codeCam && <CameraScanner title={codeFor.label} onClose={() => setCodeCam(false)} onCode={saveCode} />}
+
       {showImport && (
         <ImportProducts
+          suppliers={suppliers}
           onClose={() => setShowImport(false)}
           onOrganize={() => { setShowImport(false); setQ(''); setCodeFilter(''); setCatFilter(String(noCat?.id || '')); }}
           onDone={() => { load(); loadSuppliers(); loadCategories?.(); notifyProductsChanged(); }}

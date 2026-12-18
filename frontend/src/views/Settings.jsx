@@ -10,6 +10,9 @@ export default function Settings() {
     boss_phone: settings.boss_phone || '',
     business_whatsapp: settings.business_whatsapp || '',
     tax_rate: settings.tax_rate || '0',
+    list_discount: settings.list_discount ?? '5',
+    card_surcharge: settings.card_surcharge ?? '6',
+    finance_surcharge: settings.finance_surcharge ?? '10',
     receipt_footer: settings.receipt_footer || '',
     allow_negative_stock: settings.allow_negative_stock || '0',
   });
@@ -69,6 +72,18 @@ export default function Settings() {
         <div className="field">
           <label>Impuesto interno (%)</label>
           <input className="input" type="number" value={form.tax_rate} onChange={e => setForm(f => ({ ...f, tax_rate: e.target.value }))} />
+        </div>
+        <div className="field">
+          <label>Descuentos y recargos automáticos (%)</label>
+          <p className="muted" style={{ fontSize: 12, marginTop: 4 }}>El recargo se calcula sobre el valor ya con descuento. Con 0 no se aplica. Solo cambia las ventas nuevas.</p>
+        </div>
+        <div className="grid g3">
+          {[['list_discount', 'Descuento cliente lista'], ['card_surcharge', 'Recargo tarjeta'], ['finance_surcharge', 'Recargo Addi y Sistecrédito']].map(([k, n]) => (
+            <div className="field" key={k}>
+              <label>{n}</label>
+              <input className="input" type="number" min={0} max={100} step="0.1" value={form[k]} onChange={e => setForm(f => ({ ...f, [k]: e.target.value }))} />
+            </div>
+          ))}
         </div>
         <div className="field">
           <label>Pie de comprobante</label>

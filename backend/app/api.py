@@ -22,8 +22,11 @@ from .security import current_user, admin_only, hash_password, verify_password, 
 
 router = APIRouter(prefix="/api")
 METHODS = ["efectivo", "nequi", "daviplata", "tarjeta", "qr", "addi", "sistecredito"]
-FINANCE_METHODS = {"addi", "sistecredito"}
-FINANCE_RATE = 8  # %
+# Recargo por método de pago: método → ajuste de Configuración con el porcentaje
+SURCHARGE_SETTING = {"addi": "finance_surcharge", "sistecredito": "finance_surcharge", "tarjeta": "card_surcharge"}
+LIST_REASON = "Cliente lista"  # este motivo descuenta solo el porcentaje de Configuración
+PERCENT_SETTINGS = {"tax_rate": "Impuesto", "list_discount": "Descuento de lista", "card_surcharge": "Recargo de tarjeta",
+                    "finance_surcharge": "Recargo de Addi y Sistecrédito"}
 MOVE_KINDS = ["cadena", "ahorro", "aseo", "gasto", "propina", "proveedor", "otro"]
 
 DEFAULT_SETTINGS = {
@@ -31,6 +34,9 @@ DEFAULT_SETTINGS = {
     "boss_phone": "",
     "business_whatsapp": "",  # WhatsApp Business del local (Opción A)
     "tax_rate": "0",
+    "list_discount": "5",
+    "card_surcharge": "6",
+    "finance_surcharge": "10",
     "receipt_footer": "¡Gracias por tu compra! 💖",
     "allow_negative_stock": "0",  # 0 = no vender sin stock (admin puede forzar)
 }
@@ -89,6 +95,13 @@ def product_out(p: Product, admin: bool):
     return d
 
 
+def sale_surcharge(s: Sale) -> int:
+    if s.surcharge is not None:
+        return s.surcharge
+    # ventas anteriores a este cambio: solo Addi y Sistecrédito tenían recargo, del 8 %
+    return pct((s.subtotal or 0) - (s.discount or 0), 8) if s.method in ("addi", "sistecredito") else 0
+
+
 def sale_out(s: Sale, admin: bool):
     items = []
     for i in s.items:
@@ -97,10 +110,11 @@ def sale_out(s: Sale, admin: bool):
             it["unit_cost"] = i.unit_cost
         items.append(it)
     net = (s.subtotal or 0) - (s.discount or 0)
-    finance_fee = pct(net, FINANCE_RATE) if s.method in FINANCE_METHODS else 0
+    finance_fee = sale_surcharge(s)
     return dict(
         id=s.id, number=s.number, method=s.method, subtotal=s.subtotal, discount=s.discount,
-        discount_reason=s.discount_reason, tax=s.tax, finance_fee=finance_fee, total=s.total, received=s.received,
+        discount_reason=s.discount_reason, tax=s.tax, finance_fee=finance_fee,
+        finance_rate=round(finance_fee * 100 / net) if net else 0, total=s.total, received=s.received,
         change=max(0, s.received - s.total) if s.method == "efectivo" and s.received else 0,
         customer_name=s.customer_name, customer_phone=s.customer_phone, status=s.status,
         whatsapp_sent_at=iso(getattr(s, "whatsapp_sent_at", None)),
@@ -255,11 +269,14 @@ def settings_put(d: dict, db: Session = Depends(get_db), _: User = Depends(admin
     for k, v in d.items():
         if k not in DEFAULT_SETTINGS:
             continue
-        if k == "tax_rate":
+        if k in PERCENT_SETTINGS:
             try:
-                v = str(max(0.0, min(100.0, float(v))))
+                n = float(str(v).replace(",", ".") or 0)
             except ValueError:
-                raise HTTPException(400, "Impuesto inválido")
+                n = -1
+            if not 0 <= n <= 100:
+                raise HTTPException(400, f"{PERCENT_SETTINGS[k]}: escribe un porcentaje entre 0 y 100")
+            v = f"{n:g}"
         row = db.get(Setting, k)
         if row:
             row.value = str(v)
@@ -476,6 +493,7 @@ def product_update(pid: int, d: ProductIn, db: Session = Depends(get_db), me: Us
 class BulkIn(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=5000)
     category_id: int | None = None
+    supplier_id: int | None = None
 
 
 @router.post("/products/bulk/category")
@@ -488,6 +506,19 @@ def products_set_category(d: BulkIn, db: Session = Depends(get_db), me: User = D
     log_audit(db, me, "products_category", "category", cat.id, f"{n} producto(s) en {cat.name}")
     db.commit()
     return dict(updated=n, category=cat.name)
+
+
+@router.post("/products/bulk/supplier")
+def products_set_supplier(d: BulkIn, db: Session = Depends(get_db), me: User = Depends(admin_only)):
+    """Pone (o quita) el proveedor a uno o varios productos a la vez."""
+    sup = db.get(Supplier, d.supplier_id) if d.supplier_id else None
+    if d.supplier_id and not sup:
+        raise HTTPException(400, "Proveedor inválido")
+    n = db.execute(update(Product).where(Product.id.in_(d.ids)).values(
+        supplier_id=sup.id if sup else None, supplier=sup.name[:120] if sup else "")).rowcount
+    log_audit(db, me, "products_supplier", "supplier", sup.id if sup else None, f"{n} producto(s): {sup.name if sup else 'sin proveedor'}")
+    db.commit()
+    return dict(updated=n, supplier=sup.name if sup else "Sin proveedor")
 
 
 @router.post("/products/bulk/delete")
@@ -525,6 +556,25 @@ def product_set_active(pid: int, d: ActiveIn, db: Session = Depends(get_db), me:
         check_product(db, p.name, p.size, p.barcode, pid)
     p.active = d.active
     log_audit(db, me, "product_activate" if d.active else "product_deactivate", "product", p.id, product_label(p))
+    db.commit()
+    return product_out(p, True)
+
+
+class BarcodeIn(BaseModel):
+    barcode: str
+
+
+@router.post("/products/{pid}/barcode")
+def product_set_barcode(pid: int, d: BarcodeIn, db: Session = Depends(get_db), me: User = Depends(admin_only)):
+    """Pone solo el código de barras a un producto ya registrado; no toca nada más."""
+    p = db.get(Product, pid)
+    if not p:
+        raise HTTPException(404, "No existe")
+    code = check_product(db, p.name, p.size, d.barcode, pid)
+    if not code:
+        raise HTTPException(400, "Escribe o lee el código")
+    p.barcode, p.origin = code, "fabrica"
+    log_audit(db, me, "product_barcode", "product", p.id, f"{product_label(p)}: {code}")
     db.commit()
     return product_out(p, True)
 
@@ -589,6 +639,7 @@ def products_import(
     min_stock: int = Form(5, ge=0, le=MAX_QTY),
     mode: str = Form("omitir"),
     create_categories: bool = Form(False),
+    supplier_id: int | None = Form(None),
     dry_run: bool = Form(False),
     db: Session = Depends(get_db),
     me: User = Depends(admin_only),
@@ -601,6 +652,9 @@ def products_import(
     cat = db.get(Category, category_id) if category_id else None
     if category_id and not cat:
         raise HTTPException(400, "Categoría inválida")
+    sup = db.get(Supplier, supplier_id) if supplier_id else None
+    if supplier_id and not sup:
+        raise HTTPException(400, "Proveedor inválido")
     data = file.file.read(8 * 1024 * 1024 + 1)
     if len(data) > 8 * 1024 * 1024:
         raise HTTPException(400, "El Excel no puede pesar más de 8 MB")
@@ -609,6 +663,9 @@ def products_import(
     except ValueError as e:
         raise HTTPException(400, str(e))
 
+    for i in items:  # filas sin proveedor: usa el elegido al importar, sin pisar el que ya tenga el producto
+        if sup and not i["supplier"] and not (i["product"] and i["product"].supplier):
+            i["supplier"] = sup.name
     new_categories = sorted({i["category"].name for i in items if _needs_category(i) and i["category"].id is None})
     if not dry_run:
         try:
@@ -632,9 +689,10 @@ def products_import(
         dry_run=dry_run, ok=done, counts=n, message=" · ".join(parts),
         with_code=sum(bool(i["barcode"]) for i in valid), without_code=sum(not i["barcode"] for i in valid),
         uncategorized=sum(i["action"] == "crear" and i["category"].code == NO_CATEGORY for i in items),
+        no_supplier=sum(i["action"] == "crear" and not i["supplier"] for i in items),
         low_count=len(low), low=low[:50], new_categories=new_categories,
         rows=[dict(row=i["row"], barcode=i["barcode"], name=i["name"], size=i["size"],
-                   category=i["category"].name if i["category"] else "", price=i["price"], stock=i["stock"],
+                   category=i["category"].name if i["category"] else "", supplier=i["supplier"], price=i["price"], stock=i["stock"],
                    action=i["action"], messages=i["messages"]) for i in items],
     )
 
@@ -680,7 +738,7 @@ def _apply_import(db: Session, items: list[dict], me: User, filename: str):
                 p.price = i["price"]
             p.active = True
         if sup:
-            p.supplier_id, p.supplier = sup.id, sup.name
+            p.supplier_id, p.supplier = sup.id, sup.name[:120]
         if i["stock"] > 0 and i["action"] != "actualizar":
             entries.append((p, i))
     db.flush()
@@ -904,23 +962,27 @@ def sale_create(d: SaleIn, db: Session = Depends(get_db), me: User = Depends(cur
         subtotal += qty * p.price
         sale_items.append(SaleItem(product_id=p.id, sku=p.sku, name=product_label(p)[:150], qty=qty, unit_price=p.price, unit_cost=p.cost))
         products_used.append((p, qty))
+    reason = d.discount_reason.strip()
+    if reason.startswith(LIST_REASON):
+        d.discount = pct(subtotal, float(settings.get("list_discount") or 0))
+        reason = LIST_REASON if d.discount else ""
     if d.discount > subtotal:
         raise HTTPException(400, "El descuento no puede ser mayor que la venta")
-    if d.discount > 0 and not d.discount_reason.strip():
+    if d.discount > 0 and not reason:
         raise HTTPException(400, "Escribe el motivo del descuento")
     net = subtotal - d.discount
     rate = float(settings.get("tax_rate") or 0)
     vat = pct(net, rate)
-    finance = pct(net, FINANCE_RATE) if d.method in FINANCE_METHODS else 0
+    finance = pct(net, float(settings.get(SURCHARGE_SETTING.get(d.method, "")) or 0))  # sobre el valor ya con descuento
     tax = vat + finance
     total = net + tax
     if d.expected_total is not None and d.expected_total != total:
-        raise HTTPException(409, "Cambió un precio o el impuesto mientras armabas la venta. Revisa el nuevo total antes de cobrar")
+        raise HTTPException(409, "Cambió un precio o un porcentaje mientras armabas la venta. Revisa el nuevo total antes de cobrar")
     if d.method == "efectivo" and d.received and d.received < total:
         raise HTTPException(400, "El dinero recibido es menor al total")
     last = db.scalar(select(func.max(Sale.number))) or 0
     sale = Sale(number=last + 1, session_id=cs.id, user_id=me.id, method=d.method, subtotal=subtotal,
-                discount=d.discount, discount_reason=d.discount_reason.strip(), tax=tax, total=total,
+                discount=d.discount, discount_reason=reason if d.discount else "", tax=tax, surcharge=finance, total=total,
                 received=(d.received if d.received is not None else total) if d.method == "efectivo" else total,
                 customer_name=d.customer_name.strip(), customer_phone=d.customer_phone.strip(), items=sale_items)
     db.add(sale); db.flush()
@@ -1089,11 +1151,13 @@ def _build_report(db: Session, date_from: str | None, date_to: str | None):
     by_method = {m: 0 for m in METHODS}
     top: dict[str, dict] = {}
     by_cat: dict[str, int] = {}
-    revenue = cost = discounts = 0
+    revenue = cost = discounts = surcharges = taxes = 0
     for s in sales:
         days[s.created_at.date().isoformat()] += s.total
         by_method[s.method] += s.total
         discounts += s.discount
+        surcharges += sale_surcharge(s)
+        taxes += (s.tax or 0) - sale_surcharge(s)
         for i in s.items:
             line = i.qty * i.unit_price
             revenue += line
@@ -1115,7 +1179,7 @@ def _build_report(db: Session, date_from: str | None, date_to: str | None):
     n = len(sales)
     return dict(
         date_from=d1.isoformat(), date_to=d2.isoformat(),
-        n_sales=n, count=n, total=total, discounts=discounts,
+        n_sales=n, count=n, total=total, discounts=discounts, surcharges=surcharges, taxes=taxes, gross=revenue,
         profit=profit, margin=round(profit * 100 / net_rev, 1) if net_rev else 0,
         avg_ticket=round(total / n) if n else 0,
         expenses=sum(exp.values()), expenses_by_kind=exp,
@@ -1186,7 +1250,7 @@ def report_pdf(
         ["Ventas del periodo", _money_pdf(data["total"]), "Nº comprobantes", str(data["n_sales"])],
         ["Descuentos", _money_pdf(data["discounts"]), "Ticket promedio", _money_pdf(data["avg_ticket"])],
         ["Ganancia estimada", _money_pdf(data["profit"]), "Margen %", f"{data['margin']}%"],
-        ["Gastos / salidas", _money_pdf(data["expenses"]), "", ""],
+        ["Gastos / salidas", _money_pdf(data["expenses"]), "Recargos cobrados", _money_pdf(data["surcharges"])],
     ]
     t = Table(summary_data, colWidths=[40 * mm, 40 * mm, 40 * mm, 40 * mm])
     t.setStyle(TableStyle([
@@ -1346,9 +1410,18 @@ def sale_receipt_pdf(sid: int, db: Session = Depends(get_db), me: User = Depends
     story.append(Spacer(1, 6))
     story.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#cccccc")))
     story.append(Spacer(1, 3))
-    if s.discount:
+    fee = sale_surcharge(s)
+    vat = (s.tax or 0) - fee
+    if s.discount or fee or vat:
         story.append(Paragraph(f"Subtotal: {_money_pdf(s.subtotal)}", styles["Tiny"]))
-        story.append(Paragraph(f"Descuento: -{_money_pdf(s.discount)}", styles["Tiny"]))
+    if s.discount:
+        why = f" ({escape(s.discount_reason)})" if s.discount_reason else ""
+        story.append(Paragraph(f"Descuento{why}: -{_money_pdf(s.discount)}", styles["Tiny"]))
+    if vat:
+        story.append(Paragraph(f"Impuesto: +{_money_pdf(vat)}", styles["Tiny"]))
+    if fee:
+        rate = round(fee * 100 / max(1, s.subtotal - s.discount))
+        story.append(Paragraph(f"Recargo {s.method.capitalize().replace('credito', 'crédito')} {rate}%: +{_money_pdf(fee)}", styles["Tiny"]))
     story.append(Paragraph(f"<b>TOTAL: {_money_pdf(s.total)}</b>", styles["CenterB"]))
     method_labels = {"efectivo": "Efectivo", "nequi": "Nequi", "daviplata": "Daviplata", "tarjeta": "Tarjeta",
                      "qr": "QR", "addi": "Addi", "sistecredito": "Sistecrédito"}
@@ -1489,12 +1562,13 @@ def export_sales_xlsx(date_from: str | None = None, date_to: str | None = None,
     wb = Workbook()
     ws = wb.active
     ws.title = "Ventas"
-    ws.append(["Nº", "Fecha", "Vendedor", "Método", "Subtotal", "Descuento", "Total", "Estado",
+    ws.append(["Nº", "Fecha", "Vendedor", "Método", "Subtotal", "Descuento", "Motivo descuento", "Recargo", "Impuesto",
+               "Total", "Estado",
                "Cliente", "Teléfono", "WhatsApp enviado"])
     for s in sales:
         ws.append([
             s.number, iso(s.created_at), s.user.full_name if s.user else "", s.method,
-            s.subtotal, s.discount, s.total, s.status, s.customer_name, s.customer_phone,
+            s.subtotal, s.discount, s.discount_reason, sale_surcharge(s), (s.tax or 0) - sale_surcharge(s), s.total, s.status, s.customer_name, s.customer_phone,
             iso(s.whatsapp_sent_at) if s.whatsapp_sent_at else "",
         ])
     ws2 = wb.create_sheet("Resumen")

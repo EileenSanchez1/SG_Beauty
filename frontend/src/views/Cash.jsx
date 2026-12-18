@@ -4,6 +4,7 @@ import { api } from '../utils/api';
 import { money, fdt } from '../utils/format';
 import { Wallet } from '../utils/icons';
 import Modal from '../components/Modal';
+import MoneyInput from '../components/MoneyInput';
 
 const KINDS = [
   ['cadena', 'Cadena / gasto operativo'],
@@ -126,7 +127,7 @@ export default function Cash() {
         <Modal title={cash ? 'Corregir base' : 'Abrir caja'} onClose={() => setShowOpen(false)}>
           <div className="field">
             <label>Base en efectivo</label>
-            <input className="input" type="number" value={base} onChange={e => setBase(e.target.value)} placeholder="80000" />
+            <MoneyInput value={base} onChange={setBase} placeholder="80000" />
           </div>
           <div className="foot">
             <button className="btn" onClick={() => setShowOpen(false)}>Cancelar</button>
@@ -145,7 +146,7 @@ export default function Cash() {
           </div>
           <div className="field">
             <label>Monto</label>
-            <input className="input" type="number" value={moveForm.amount} onChange={e => setMoveForm(f => ({ ...f, amount: e.target.value }))} />
+            <MoneyInput value={moveForm.amount} onChange={v => setMoveForm(f => ({ ...f, amount: v }))} />
           </div>
           <div className="field">
             <label>Nota</label>

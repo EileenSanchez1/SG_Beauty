@@ -7,7 +7,7 @@ def run_migrations():
     """Agrega las columnas que falten en bases de datos ya creadas. No borra ni cambia datos."""
     ts = "DATETIME" if engine.dialect.name == "sqlite" else "TIMESTAMP"
     wanted = {
-        "sales": {"whatsapp_sent_at": ts, "whatsapp_phone": "VARCHAR(30) DEFAULT ''"},
+        "sales": {"whatsapp_sent_at": ts, "whatsapp_phone": "VARCHAR(30) DEFAULT ''", "surcharge": "INTEGER"},
         "products": {"supplier_id": "INTEGER", "size": "VARCHAR(40) DEFAULT '' NOT NULL"},
         "stock_entries": {"supplier_id": "INTEGER"},
     }

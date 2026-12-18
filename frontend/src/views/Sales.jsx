@@ -17,7 +17,7 @@ function buildWhatsAppText(sale, businessName = 'Distribuidora de Belleza') {
   });
   lines.push('');
   if (sale.discount) lines.push(`Descuento: -${money(sale.discount)}${sale.discount_reason ? ` (${sale.discount_reason})` : ''}`);
-  if (sale.finance_fee) lines.push(`Recargo ${METHODS[sale.method]?.[1] || sale.method} 8%: +${money(sale.finance_fee)}`);
+  if (sale.finance_fee) lines.push(`Recargo ${METHODS[sale.method]?.[1] || sale.method} ${sale.finance_rate}%: +${money(sale.finance_fee)}`);
   lines.push(`*TOTAL: ${money(sale.total)}*`);
   lines.push(`Pago: ${METHODS[sale.method]?.[1] || sale.method}`);
   lines.push('');
@@ -256,7 +256,10 @@ export default function Sales() {
           </table>
           <div className="spread mt">
             <div>
-              {detail.discount > 0 && <p>Descuento: -{money(detail.discount)}</p>}
+              {(detail.discount > 0 || detail.tax > 0) && <p>Subtotal: {money(detail.subtotal)}</p>}
+              {detail.discount > 0 && <p>Descuento{detail.discount_reason ? ` (${detail.discount_reason})` : ''}: -{money(detail.discount)}</p>}
+              {detail.tax - detail.finance_fee > 0 && <p>Impuesto: +{money(detail.tax - detail.finance_fee)}</p>}
+              {detail.finance_fee > 0 && <p>Recargo {METHODS[detail.method]?.[1]} {detail.finance_rate}%: +{money(detail.finance_fee)}</p>}
               <p><b>Total: {money(detail.total)}</b></p>
             </div>
             <div className="gap">

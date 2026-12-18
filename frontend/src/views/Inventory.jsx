@@ -3,6 +3,7 @@ import { useApp } from '../context/AppContext';
 import { api, download as downloadFile } from '../utils/api';
 import { findByCode, matchProduct } from '../utils/format';
 import Modal from '../components/Modal';
+import MoneyInput from '../components/MoneyInput';
 import CameraScanner, { CameraButton } from '../components/CameraScanner';
 import { AlertTriangle, ClipboardList, Package, Download, MessageCircle } from '../utils/icons';
 
@@ -205,7 +206,7 @@ export default function Inventory() {
           {move.kind === 'entrada' && (
             <div className="field">
               <label>Nuevo costo por unidad (solo si cambió)</label>
-              <input className="input" type="number" min={0} value={move.cost} placeholder={String(move.p.cost ?? '')} onChange={e => setMove(m => ({ ...m, cost: e.target.value }))} />
+              <MoneyInput value={move.cost} placeholder={String(move.p.cost ?? '')} onChange={v => setMove(m => ({ ...m, cost: v }))} />
             </div>
           )}
           <div className="field">

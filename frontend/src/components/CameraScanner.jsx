@@ -36,7 +36,7 @@ function beep(ok) {
  * Lee códigos de barras con la cámara. onCode(code) puede devolver { ok, text } para mostrar el resultado.
  * continuous: sigue leyendo (venta); si no, entrega una lectura y quien lo abrió lo cierra.
  */
-export default function CameraScanner({ onCode, onClose, continuous }) {
+export default function CameraScanner({ onCode, onClose, continuous, title = 'Leer con la cámara' }) {
   const videoRef = useRef(null);
   const onCodeRef = useRef(onCode);
   onCodeRef.current = onCode;
@@ -129,7 +129,7 @@ export default function CameraScanner({ onCode, onClose, continuous }) {
   }, [continuous]);
 
   return (
-    <Modal title="Leer con la cámara" onClose={onClose}>
+    <Modal title={title} onClose={onClose}>
       {error ? <p>{error}</p> : (
         <>
           <div className="camera">

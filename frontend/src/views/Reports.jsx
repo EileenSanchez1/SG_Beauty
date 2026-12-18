@@ -104,12 +104,15 @@ export default function Reports() {
             <div className="card stat hot">
               <div className="lbl">Ventas del periodo</div>
               <div className="val">{money(data.total)}</div>
-              <div className="sub">{count} comprobantes</div>
+              <div className="sub">
+                {count} comprobantes · Productos {money(data.gross)} − descuentos {money(data.discounts)}
+                {data.taxes > 0 && <> + impuesto {money(data.taxes)}</>} + recargos {money(data.surcharges)}
+              </div>
             </div>
             <div className="card stat">
               <div className="lbl">Descuentos aplicados</div>
               <div className="val">{money(data.discounts)}</div>
-              <div className="sub">Bajan la ganancia (ej. cliente lista 5%)</div>
+              <div className="sub">Bajan la ganancia (ej. cliente lista)</div>
             </div>
           </div>
 
@@ -118,7 +121,7 @@ export default function Reports() {
               <div className="lbl">Ganancia estimada</div>
               <div className="val">{money(data.profit)}</div>
               <div className="sub">
-                (Precio de venta − costo proveedor) − descuentos. Margen {data.margin ?? 0}%
+                (Precio de venta − costo proveedor) − descuentos. No suma recargos. Margen {data.margin ?? 0}%
               </div>
             </div>
             <div className="card stat">

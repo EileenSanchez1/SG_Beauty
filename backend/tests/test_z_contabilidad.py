@@ -38,7 +38,7 @@ def test_todo_cuadra(c):  # noqa: F811
                     disc = rnd.choice([0, 0, sub // 20])
                     m = rnd.choice(["efectivo", "nequi", "daviplata", "tarjeta", "qr", "addi", "sistecredito"])
                     net = sub - disc
-                    total = net + redondeo(net * tax) + (redondeo(net * 8) if m in ("addi", "sistecredito") else 0)
+                    total = net + redondeo(net * tax) + redondeo(net * {"addi": 10, "sistecredito": 10, "tarjeta": 6}.get(m, 0))
                     if all(q <= stock[k] for k, q in items.items()):  # el total de la pantalla debe ser el mismo
                         assert c.post("/api/sales", json=dict(items=[dict(product_id=k, qty=q) for k, q in items.items()], method=m,
                                                               discount=disc, discount_reason="x", expected_total=total + 1)).status_code == 409

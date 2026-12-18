@@ -70,8 +70,12 @@ export const METHODS = {
 };
 
 /** Métodos con recargo 8% sobre el neto (después de descuentos). */
-export const FINANCE_METHODS = ['addi', 'sistecredito'];
-export const FINANCE_RATE = 8; // %
+/** Porcentaje de recargo según el método de pago (se cambia en Configuración). */
+export const surchargeRate = (settings, method) => {
+  const key = { addi: 'finance_surcharge', sistecredito: 'finance_surcharge', tarjeta: 'card_surcharge' }[method];
+  return key ? parseFloat(settings[key]) || 0 : 0;
+};
+export const LIST_REASON = 'Cliente lista'
 
 
 export const KINDS = {
